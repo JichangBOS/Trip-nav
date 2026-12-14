@@ -1,7 +1,7 @@
 /* Trip-nav: junction-by-junction trail navigation (offline, voice).
    Route files come from the planner: tools/navpack.py -> <plan>-<route>.tnav.json */
 'use strict';
-const VERSION = 'v0.1.0';
+const VERSION = 'v0.1.1';
 const HEADS_UP_M = 70;     // heads-up distance before a junction
 const AT_M = 18;           // speak the cue this close to the junction
 const CONFIRM_M = 35;      // confirm after passing the junction
@@ -288,7 +288,12 @@ function offRoute(p, best, now) {
 
 function cues(now) {
   const cs = nav.pack.cues;
-  const next = cs.find((c) => c.at > nav.along - CONFIRM_M && !(nav.cueState[c.n] || {}).done);
+  if (nav.along > nav.pack.length_m - 25 && !nav.finished) {
+    nav.finished = true; say('You are back at the lot. Walk finished.', true);
+    $('nv-cue').textContent = 'Finished.'; $('nv-view').innerHTML = ''; $('nv-next').textContent = ''; saveLog(); return;
+  }
+  if (nav.finished) return;
+  const next = cs.find((c) => !(nav.cueState[c.n] || {}).done);
   if (!next) {
     if (nav.along > nav.pack.length_m - 30 && !nav.finished) { nav.finished = true; say('You are back at the lot. Walk finished.', true); $('nv-cue').textContent = 'Finished.'; saveLog(); }
     return;
@@ -311,6 +316,7 @@ function cues(now) {
     say(next.text + close, true);
   }
   if (d <= -CONFIRM_M + 5 && !st.done) {
+    if (d < -150) { st.done = true; return; }   // long past (GPS gap): skip silently
     st.done = true;
     const nx = after ? ` Next junction in ${fmtDist(after.at - nav.along)}.` : '';
     say(`Good. ${next.to ? 'On ' + next.to + '.' : ''}${nx}`);
