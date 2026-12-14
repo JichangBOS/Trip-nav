@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Trip-nav">
+<meta name="theme-color" content="#1f3b2d">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icons/icon-180.png">
+<link rel="stylesheet" href="vendor/leaflet.css">
+<link rel="stylesheet" href="style.css">
+<title>Trip-nav</title>
+</head>
+<body>
+<!-- Home: stored routes -->
+<section id="home" class="screen active">
+  <header><h1>Trip-nav</h1><span id="ver" class="muted"></span></header>
+  <div class="pad">
+    <label class="btn primary block">Open route file
+      <input id="file" type="file" accept=".json,application/json,.tnav" hidden>
+    </label>
+    <p class="muted small">Make the file on the laptop with <code>py tools\navpack.py</code>, send it to this phone (email, OneDrive, iCloud), save it to Files, then open it here.</p>
+    <h2>Routes on this phone</h2>
+    <ul id="routes" class="list"></ul>
+    <h2>Recorded walks</h2>
+    <ul id="logs" class="list"></ul>
+  </div>
+</section>
+
+<!-- Preview -->
+<section id="preview" class="screen">
+  <header><button class="link" data-go="home">‹ Routes</button><h1 id="pv-name"></h1></header>
+  <div id="pv-map" class="map"></div>
+  <div class="pad">
+    <p id="pv-sum"></p>
+    <p id="pv-day" class="small"></p>
+    <button id="pv-ok" class="btn primary block">OK — build navigation</button>
+    <details><summary>Junction cues (<span id="pv-n"></span>)</summary><ol id="pv-cues" class="cues"></ol></details>
+    <button id="pv-del" class="btn danger small">Delete this route</button>
+  </div>
+</section>
+
+<!-- Navigate -->
+<section id="nav" class="screen">
+  <div id="nv-top">
+    <div id="nv-gps" class="muted small">Waiting for GPS…</div>
+    <div id="nv-next" class="small"></div>
+  </div>
+  <div id="nv-cue">Press Start</div>
+  <div id="nv-view"></div>
+  <div id="nv-map" class="map small-map"></div>
+  <div id="nv-bar">
+    <div id="nv-prog" class="small"></div>
+    <div id="nv-day" class="small"></div>
+  </div>
+  <div id="nv-buttons">
+    <button id="nv-start" class="btn primary">Start</button>
+    <button id="nv-repeat" class="btn">Repeat</button>
+    <button id="nv-lock" class="btn">Pocket lock</button>
+    <button id="nv-stop" class="btn danger">Stop</button>
+  </div>
+</section>
+
+<div id="lock" hidden>
+  <div class="lock-msg">Locked for pocket<br><span class="small">Cues keep speaking. Keep the screen on.</span></div>
+  <div id="lock-cue"></div>
+  <button id="unlock">Hold to unlock</button>
+</div>
+
+<script src="vendor/leaflet.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
