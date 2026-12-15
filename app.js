@@ -1,7 +1,7 @@
 /* Trip-nav: junction-by-junction trail navigation (offline, voice).
    Route files come from the planner: tools/navpack.py -> <plan>-<route>.tnav.json */
 'use strict';
-const VERSION = 'v0.2.0';
+const VERSION = 'v0.2.1';
 const HEADS_UP_M = 70;     // heads-up distance before a junction
 const AT_M = 18;           // speak the cue this close to the junction
 const CONFIRM_M = 35;      // confirm after passing the junction
@@ -132,7 +132,8 @@ function drawMap(el, pack, opts) {
     : { color: '#8a6d4b', weight: 2.5, dashArray: '5 4', opacity: 0.9 }).addTo(map));
   pack.lines.forEach((ln) => { if (ln.road) L.polyline(ln.g, { color: '#c9c2b2', weight: 1, opacity: 1 }).addTo(map); });
   const rt = L.polyline(pack.route, { color: '#2e7d4f', weight: 5, opacity: 0.9 }).addTo(map);
-  if (opts && opts.cues) pack.cues.forEach((c) => L.marker(c.ll, { icon: L.divIcon({ className: '', html: `<div class="cue-pin">${c.n}</div>`, iconSize: [20, 20] }) }).addTo(map));
+  if (opts && opts.cues) pack.cues.forEach((c) => L.marker(c.ll, { icon: L.divIcon({ className: '', html: `<div class="cue-pin">${c.n}</div>`, iconSize: [26, 26] }) })
+    .on('click', () => openJunction(pack, c)).addTo(map));
   if (pack.lot) L.circleMarker(pack.lot.ll, { radius: 7, color: '#1f3b2d', fillColor: '#ffd34d', fillOpacity: 1 }).addTo(map).bindTooltip('P');
   map.fitBounds(rt.getBounds(), { padding: [16, 16] });
   return map;
@@ -295,6 +296,8 @@ function openNav(pack) {
   setTimeout(() => {
     nvMap = drawMap($('nv-map'), pack, { cues: true });
     nvMap.on('dragstart', () => { if (nav) { nav.follow = false; $('nv-follow').classList.add('on'); } });
+    nav.doneLine = L.polyline([], { color: '#8e6fd8', weight: 6, opacity: 0.95 }).addTo(nvMap);     // route walked
+    nav.trackLine = L.polyline([], { color: '#2f7fff', weight: 2, opacity: 0.7, dashArray: '2 5' }).addTo(nvMap); // your track
   }, 30);
 }
 function setCue(html, cls) { $('nv-cue').innerHTML = html; $('nv-card').classList.toggle('alert', cls === 'bad'); }
@@ -391,6 +394,7 @@ function onFix(pos) {
   // record
   if (!nav.log.length || now - nav.log[nav.log.length - 1][2] > 4000) {
     nav.log.push([+p[0].toFixed(6), +p[1].toFixed(6), now, Math.round(acc)]);
+    if (nav.trackLine && acc <= BAD_ACC_M) nav.trackLine.addLatLng(p);
     if (nav.log.length % 5 === 0) saveLog();
   }
   if (nvMap) {
@@ -435,12 +439,25 @@ function onFix(pos) {
   if (best.al < nav.along - 60) {             // walked back along the route: re-arm the junctions ahead
     nav.along = best.al;
     nav.pack.cues.forEach((c) => { if (c.at > nav.along - 10) delete nav.cueState[c.n]; });
+    nav.doneFrom = Math.min(nav.doneFrom, nav.along);
     nav.samples = [];
     event('walked back', `along ${Math.round(nav.along)} m`, p);
   } else nav.along = Math.max(nav.along, best.al);
   nav.samples.push([now, nav.along]); while (nav.samples.length && now - nav.samples[0][0] > 6 * 60e3) nav.samples.shift();
+  if (nav.doneFrom == null) nav.doneFrom = nav.along;
+  drawDone();
   cues(now);
   progress(now, p);
+}
+// the part of the route already walked, in another colour: it also shows the direction of the walk
+function drawDone() {
+  if (!nav.doneLine) return;
+  const r = nav.pack.route, c = nav.cum, pts = [];
+  const at = (a) => { let i = 0; while (i < c.length - 2 && c[i + 1] < a) i++; const t = c[i + 1] > c[i] ? (a - c[i]) / (c[i + 1] - c[i]) : 0;
+    return [i, [r[i][0] + (r[i + 1][0] - r[i][0]) * Math.min(1, Math.max(0, t)), r[i][1] + (r[i + 1][1] - r[i][1]) * Math.min(1, Math.max(0, t))]]; };
+  const [i0, p0] = at(nav.doneFrom), [i1, p1] = at(nav.along);
+  pts.push(p0); for (let i = i0 + 1; i <= i1; i++) pts.push(r[i]); pts.push(p1);
+  nav.doneLine.setLatLngs(pts);
 }
 function dbg(best, other, note) {
   if ($('nv-dbg').hidden) return;
@@ -537,6 +554,26 @@ function shareLog(key, name) {
   if (navigator.canShare && navigator.canShare({ files: [file] })) navigator.share({ files: [file], title: name }).catch(() => {});
   else { const a = document.createElement('a'); a.href = URL.createObjectURL(file); a.download = file.name; a.click(); }
 }
+
+/* ---------- junction detail on tap, and notes for testing ---------- */
+let jm = null;
+function openJunction(pack, cue) {
+  jm = { cue };
+  $('jm-title').textContent = cue ? `Junction ${cue.n} · at ${fmtDist(cue.at)}` : 'Note at this spot';
+  $('jm-text').textContent = cue ? cue.text : (nav && nav.lastP ? `At ${fmtDist(nav.along)} along the route.` : '');
+  $('jm-view').innerHTML = cue ? junctionSVG(pack, cue, nav && nav.lastP && dist(nav.lastP, cue.ll) < 120 ? nav.lastP : null) : '';
+  const walking = !!(nav && nav.started);
+  $('jm-note').hidden = !walking; $('jm-save').hidden = !walking;
+  $('jm-note').value = '';
+  $('jmodal').hidden = false;
+}
+$('jm-close').addEventListener('click', () => { $('jmodal').hidden = true; });
+$('jm-save').addEventListener('click', () => {
+  const t = $('jm-note').value.trim();
+  if (t && nav) { event('note', (jm.cue ? `J${jm.cue.n}: ` : '') + t, jm.cue && !nav.lastP ? jm.cue.ll : nav.lastP); saveLog(); }
+  $('jmodal').hidden = true;
+});
+$('nv-note').addEventListener('click', () => { if (nav) openJunction(nav.pack, null); });
 
 /* ---------- pocket lock ---------- */
 $('nv-lock').addEventListener('click', () => { $('lock').hidden = false; $('lock-cue').textContent = lastText; });

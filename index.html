@@ -57,6 +57,7 @@
     <button id="nv-follow" title="Follow me">◎</button>
     <button id="nv-fit" title="Whole route">⤢</button>
     <button id="nv-full" title="Full-screen map">⛶</button>
+    <button id="nv-note" title="Note here">✎</button>
   </div>
   <div id="nv-bottom">
     <div id="nv-dbg" hidden></div>
@@ -69,6 +70,16 @@
     </div>
   </div>
 </section>
+
+<div id="jmodal" hidden>
+  <div class="jm-box">
+    <div class="jm-head"><b id="jm-title"></b><button id="jm-close">✕</button></div>
+    <div id="jm-text"></div>
+    <div id="jm-view"></div>
+    <textarea id="jm-note" rows="3" placeholder="Your note (optional): what was wrong or confusing here?"></textarea>
+    <button id="jm-save" class="btn primary block">Save note</button>
+  </div>
+</div>
 
 <div id="lock" hidden>
   <div class="lock-msg">Locked for pocket<br><span class="small">Cues keep speaking. Keep the screen on.</span></div>

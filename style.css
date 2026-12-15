@@ -72,8 +72,22 @@ summary { font-weight: 600; }
 #unlock { border: 2px solid #444; background: #111; color: #aaa; border-radius: 40px; padding: 18px 34px; font-size: 17px; }
 #unlock.holding { border-color: #2e7d4f; color: #fff; }
 .leaflet-container { background: #ece8dc; }
-.cue-pin { background: #1f3b2d; color: #fff; border-radius: 50%; width: 20px; height: 20px; font-size: 11px;
+.cue-pin { background: #1f3b2d; color: #fff; border-radius: 50%; width: 26px; height: 26px; font-size: 12px; border: 2px solid #fff;
   line-height: 20px; text-align: center; border: 2px solid #fff; }
 
 #lock-view { width: min(82vw, 360px); }
 #lock-view svg { width: 100%; height: auto; display: block; }
+
+/* junction detail / note */
+#jmodal { position: fixed; inset: 0; z-index: 9000; background: #0008; display: flex; align-items: flex-end; }
+#jmodal[hidden] { display: none; }
+.jm-box { background: #10201a; color: #f1f1ea; width: 100%; border-radius: 16px 16px 0 0; max-height: 92vh; overflow: auto;
+  padding: 12px 14px calc(14px + env(safe-area-inset-bottom)); }
+.jm-head { display: flex; justify-content: space-between; align-items: center; }
+#jm-close { background: none; border: 0; color: #fff; font-size: 22px; }
+#jm-text { font-size: 17px; font-weight: 600; margin: 6px 0; }
+#jm-view { display: flex; justify-content: center; }
+#jm-view:empty { display: none; }
+#jm-view svg { height: 36vh; width: auto; background: #0b1712; border-radius: 12px; }
+#jm-note { width: 100%; margin-top: 10px; border-radius: 10px; border: 0; padding: 10px; font-size: 16px; }
+#jm-note[hidden], #jm-save[hidden] { display: none; }
