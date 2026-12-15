@@ -44,22 +44,29 @@
 
 <!-- Navigate -->
 <section id="nav" class="screen">
-  <div id="nv-top">
-    <div id="nv-gps" class="muted small">Waiting for GPS…</div>
-    <div id="nv-next" class="small"></div>
+  <div id="nv-map"></div>
+  <div id="nv-card">
+    <div id="nv-top">
+      <button id="nv-gps" class="small">Waiting for GPS…</button>
+      <div id="nv-next" class="small"></div>
+    </div>
+    <div id="nv-cue">Press Start</div>
+    <div id="nv-view"></div>
   </div>
-  <div id="nv-cue">Press Start</div>
-  <div id="nv-view"></div>
-  <div id="nv-map" class="map small-map"></div>
-  <div id="nv-bar">
-    <div id="nv-prog" class="small"></div>
-    <div id="nv-day" class="small"></div>
+  <div id="nv-mapbtns">
+    <button id="nv-follow" title="Follow me">◎</button>
+    <button id="nv-fit" title="Whole route">⤢</button>
+    <button id="nv-full" title="Full-screen map">⛶</button>
   </div>
-  <div id="nv-buttons">
-    <button id="nv-start" class="btn primary">Start</button>
-    <button id="nv-repeat" class="btn">Repeat</button>
-    <button id="nv-lock" class="btn">Pocket lock</button>
-    <button id="nv-stop" class="btn danger">Stop</button>
+  <div id="nv-bottom">
+    <div id="nv-dbg" hidden></div>
+    <div id="nv-bar"><span id="nv-prog" class="small"></span><span id="nv-day" class="small"></span></div>
+    <div id="nv-buttons">
+      <button id="nv-start" class="btn primary">Start</button>
+      <button id="nv-repeat" class="btn">Repeat</button>
+      <button id="nv-lock" class="btn">Lock</button>
+      <button id="nv-stop" class="btn danger">Stop</button>
+    </div>
   </div>
 </section>
 

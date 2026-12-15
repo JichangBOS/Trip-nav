@@ -1,7 +1,7 @@
 /* Trip-nav: junction-by-junction trail navigation (offline, voice).
    Route files come from the planner: tools/navpack.py -> <plan>-<route>.tnav.json */
 'use strict';
-const VERSION = 'v0.1.3';
+const VERSION = 'v0.2.0';
 const HEADS_UP_M = 70;     // heads-up distance before a junction
 const AT_M = 18;           // speak the cue this close to the junction
 const CONFIRM_M = 35;      // confirm after passing the junction
@@ -107,7 +107,7 @@ function renderHome() {
     li.innerHTML = `<b>${l.name}</b><span class="small muted">${new Date(l.start).toLocaleString()} · ${l.n} points</span><div class="row"><button class="btn small">Share GPX</button><button class="btn small danger">Delete</button></div>`;
     const [share, del] = li.querySelectorAll('button');
     share.addEventListener('click', () => shareLog(l.key, l.name));
-    del.addEventListener('click', () => { if (confirm('Delete this recorded walk?')) { store.del(l.key); store.set('tn.logs', store.get('tn.logs', []).filter((x) => x.key !== l.key)); renderHome(); } });
+    del.addEventListener('click', () => { if (confirm('Delete this recorded walk?')) { store.del(l.key); store.del(l.key + '.ev'); store.set('tn.logs', store.get('tn.logs', []).filter((x) => x.key !== l.key)); renderHome(); } });
     lu.appendChild(li);
   });
 }
@@ -161,9 +161,9 @@ $('pv-del').addEventListener('click', () => {
 });
 
 /* ---------- junction view ---------- */
-function junctionSVG(pack, cue) {
+function junctionSVG(pack, cue, me) {
   const c = cue.ll;
-  const before = alongPoint(pack, cue.i, -25), after = alongPoint(pack, cue.i, 40);
+  const before = alongPoint(pack, cue.i, -25);
   const hd = bearing(before, c) * Math.PI / 180;
   const S = 1.6, CX = 110, CY = 130;
   const k = Math.cos(c[0] * Math.PI / 180);
@@ -184,8 +184,17 @@ function junctionSVG(pack, cue) {
   const e = tr(outPts[outPts.length - 1]), e0 = tr(outPts[Math.max(0, outPts.length - 2)]);
   const ang = Math.atan2(e[1] - e0[1], e[0] - e0[0]) * 180 / Math.PI;
   s += `<polygon points="0,-13 22,0 0,13" fill="#4fd17f" transform="translate(${e[0].toFixed(1)},${e[1].toFixed(1)}) rotate(${ang.toFixed(1)})"/>`;
-  s += `<circle cx="${CX}" cy="${CY}" r="8" fill="#fff" stroke="#000" stroke-width="3"/>`;
-  return `<svg viewBox="0 0 220 230" xmlns="http://www.w3.org/2000/svg"><clipPath id="cp"><rect width="220" height="230" rx="12"/></clipPath><g clip-path="url(#cp)">${s}</g><text x="110" y="224" text-anchor="middle" font-size="11" fill="#7f8f86">you arrive from below</text></svg>`;
+  s += `<circle cx="${CX}" cy="${CY}" r="7" fill="#fff" stroke="#000" stroke-width="3"/>`;
+  if (me) {                                   // where you are now
+    let [mx, my] = tr(me);
+    const inside = mx > 8 && mx < 212 && my > 8 && my < 222;
+    if (inside) s += `<circle cx="${mx.toFixed(1)}" cy="${my.toFixed(1)}" r="9" fill="#2f7fff" stroke="#fff" stroke-width="3"/>`;
+    else {                                    // off the drawing: a marker on its edge, pointing to you
+      const a = Math.atan2(my - CY, mx - CX), ex = CX + Math.cos(a) * 95, ey = CY + Math.sin(a) * 95;
+      s += `<circle cx="${ex.toFixed(1)}" cy="${ey.toFixed(1)}" r="7" fill="none" stroke="#2f7fff" stroke-width="3"/>`;
+    }
+  }
+  return `<svg viewBox="0 0 220 230" xmlns="http://www.w3.org/2000/svg"><clipPath id="cp"><rect width="220" height="230" rx="12"/></clipPath><g clip-path="url(#cp)">${s}</g><text x="110" y="224" text-anchor="middle" font-size="11" fill="#7f8f86">you arrive from below · blue = you</text></svg>`;
 }
 function slice(pack, i, metres) {
   const r = pack.route, out = [r[i]], step = metres < 0 ? -1 : 1;
@@ -195,47 +204,181 @@ function slice(pack, i, metres) {
 }
 function alongPoint(pack, i, metres) { const s = slice(pack, i, metres); return metres < 0 ? s[0] : s[s.length - 1]; }
 
+/* ---------- trail network (for off-route detection and the way back to the route) ---------- */
+function buildNet(pack, cum) {
+  const nodes = [], grid = new Map(), CELL = 0.00004;
+  const nodeFor = (p, al) => {
+    const gx = Math.floor(p[0] / CELL), gy = Math.floor(p[1] / CELL);
+    for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) {
+      const l = grid.get((gx + dx) + ',' + (gy + dy)); if (!l) continue;
+      for (const j of l) if (dist(nodes[j].ll, p) < 3) { if (al != null) nodes[j].als.push(al); return j; }
+    }
+    const j = nodes.length; nodes.push({ ll: p, adj: [], als: al == null ? [] : [al] });
+    const key = gx + ',' + gy; if (!grid.has(key)) grid.set(key, []); grid.get(key).push(j);
+    return j;
+  };
+  const link = (a, b) => { if (a === b) return; const L = dist(nodes[a].ll, nodes[b].ll); nodes[a].adj.push([b, L]); nodes[b].adj.push([a, L]); };
+  const r = pack.route;
+  let prev = null;
+  r.forEach((p, i) => { const j = nodeFor(p, cum[i]); if (prev !== null) link(prev, j); prev = j; });
+  const offSegs = [];                          // pieces of other trails and roads, not the route itself
+  const dRoute = (q) => { let m = 1e9; for (let i = 0; i < r.length - 1; i++) m = Math.min(m, project(q, r[i], r[i + 1])[1]); return m; };
+  pack.lines.forEach((ln) => {
+    let pj = null;
+    ln.g.forEach((p, k) => {
+      const j = nodeFor(p, null);
+      if (pj !== null) {
+        link(pj, j);
+        const a = ln.g[k - 1], mid = [(a[0] + p[0]) / 2, (a[1] + p[1]) / 2];
+        if (dRoute(mid) > 12) offSegs.push({ a, b: p, ja: pj, jb: j, n: ln.n || (ln.road ? 'a road' : 'a path') });
+      }
+      pj = j;
+    });
+  });
+  return { nodes, offSegs };
+}
+function nearestOther(p) {
+  let best = null;
+  for (const s of nav.net.offSegs) {
+    const [t, d] = project(p, s.a, s.b);
+    if (!best || d < best.d) best = { d, t, s };
+  }
+  return best;
+}
+// shortest way along trails from the trail you are on to the route, joining it no earlier than where you left it
+function rejoin(p, other) {
+  const N = nav.net.nodes, D = new Map(), prev = new Map(), heap = [];
+  const push = (j, d, from) => { if (D.has(j) && D.get(j) <= d) return; D.set(j, d); prev.set(j, from); heap.push([d, j]); };
+  const s = other.s;
+  push(s.ja, dist(p, N[s.ja].ll), -1); push(s.jb, dist(p, N[s.jb].ll), -1);
+  const minAl = nav.along - 30;
+  while (heap.length) {
+    heap.sort((a, b) => b[0] - a[0]);
+    const [d, j] = heap.pop();
+    if (d > D.get(j)) continue;
+    if (d > 2500) break;
+    const al = N[j].als.filter((a) => a >= minAl);
+    if (al.length) {                            // reached the route
+      const path = []; for (let x = j; x !== -1; x = prev.get(x)) path.unshift(N[x].ll);
+      let acc = 0, aim = path[path.length - 1];
+      for (let k = 0; k < path.length; k++) { acc = dist(p, path[k]); if (acc > 25) { aim = path[k]; break; } }
+      return { len: d, al: Math.min(...al), dir: bearing(p, aim) };
+    }
+    for (const [k, L] of N[j].adj) push(k, d + L, j);
+  }
+  return null;
+}
+const DIRS = ['north', 'north-east', 'east', 'south-east', 'south', 'south-west', 'west', 'north-west'];
+const dirWord = (b) => DIRS[Math.round(b / 45) % 8];
+
+/* ---------- events, for testing: stored with the walk and exported as GPX waypoints ---------- */
+function event(type, text, p) {
+  if (!nav) return;
+  const q = p || nav.lastP;
+  nav.ev.push({ t: Date.now(), type, text: text || '', lat: q ? +q[0].toFixed(6) : null, lon: q ? +q[1].toFixed(6) : null });
+  if (nav.started) store.set(nav.logKey + '.ev', nav.ev);
+}
+
 /* ---------- navigation ---------- */
-let nav = null, wakeLock = null, nvMap = null, meMarker = null, watchId = null;
+let nav = null, wakeLock = null, nvMap = null, meMarker = null, watchId = null, ticker = null;
 function openNav(pack) {
   const cum = [0];
   for (let i = 1; i < pack.route.length; i++) cum.push(cum[i - 1] + dist(pack.route[i - 1], pack.route[i]));
-  nav = { pack, cum, idx: 0, along: 0, cueState: {}, off: 0, offSince: 0, lastOffSay: 0, started: false,
-          log: [], logKey: 'tn.log.' + Date.now(), samples: [], warnedDark: false };
-  $('nv-cue').textContent = 'Press Start at the lot. Keep the screen on; put the phone in a pocket with the lock on.';
-  $('nv-view').innerHTML = '';
+  nav = { pack, cum, idx: 0, along: 0, cueState: {}, off: 0, lastOffSay: 0, started: false, follow: true,
+          log: [], ev: [], logKey: 'tn.log.' + Date.now(), samples: [], warnedDark: false, lastFixAny: 0 };
+  nav.net = buildNet(pack, cum);
+  setCue('Press Start at the lot. Keep the screen on; put the phone in a pocket with the lock on.');
+  clearJunction();
   $('nv-prog').textContent = `${fmtDist(pack.length_m)} · ${pack.cues.length} junctions`;
-  $('nv-day').textContent = '';
+  $('nv-day').textContent = ''; $('nv-dbg').textContent = '';
   show('nav');
-  setTimeout(() => { nvMap = drawMap($('nv-map'), pack, { cues: true }); }, 30);
+  setTimeout(() => {
+    nvMap = drawMap($('nv-map'), pack, { cues: true });
+    nvMap.on('dragstart', () => { if (nav) { nav.follow = false; $('nv-follow').classList.add('on'); } });
+  }, 30);
 }
+function setCue(html, cls) { $('nv-cue').innerHTML = html; $('nv-card').classList.toggle('alert', cls === 'bad'); }
+function showJunction(cue) {
+  nav.viewCue = cue;
+  $('nv-card').classList.add('jn');
+  renderJunction();
+  $('lock-cue').textContent = cue.text;
+}
+function renderJunction() {
+  if (!nav || !nav.viewCue) return;
+  const svg = junctionSVG(nav.pack, nav.viewCue, nav.lastP);
+  $('nv-view').innerHTML = svg; $('lock-view').innerHTML = svg;
+}
+function clearJunction() {
+  if (nav) nav.viewCue = null;
+  $('nv-view').innerHTML = ''; $('lock-view').innerHTML = '';
+  $('nv-card').classList.remove('jn');
+}
+function centreOn(p) {
+  if (!nvMap) return;
+  const z = Math.max(nvMap.getZoom(), 17);
+  const top = $('nav').classList.contains('full') && !$('nv-card').classList.contains('jn') ? 0 : $('nv-card').offsetHeight;
+  const bottom = $('nav').classList.contains('full') ? 0 : $('nv-bottom').offsetHeight;
+  const pt = nvMap.project(p, z).subtract([0, (top - bottom) / 2]);
+  nvMap.setView(nvMap.unproject(pt, z), z, { animate: false });
+}
+$('nv-follow').addEventListener('click', () => { if (!nav) return; nav.follow = true; $('nv-follow').classList.remove('on'); if (nav.lastP) centreOn(nav.lastP); });
+$('nv-fit').addEventListener('click', () => {
+  if (!nav || !nvMap) return; nav.follow = false; $('nv-follow').classList.add('on');
+  nvMap.fitBounds(L.latLngBounds(nav.pack.route), { padding: [20, 20] });
+});
+$('nv-full').addEventListener('click', () => {
+  $('nav').classList.toggle('full');
+  $('nv-full').textContent = $('nav').classList.contains('full') ? '▣' : '⛶';
+  setTimeout(() => { if (nvMap) { nvMap.invalidateSize(); if (nav && nav.follow && nav.lastP) centreOn(nav.lastP); } }, 50);
+});
+$('nv-gps').addEventListener('click', () => { $('nv-dbg').hidden = !$('nv-dbg').hidden; });
+
 async function keepAwake() {
-  try { if ('wakeLock' in navigator) { wakeLock = await navigator.wakeLock.request('screen'); } }
-  catch (e) { $('nv-gps').textContent = 'Screen may sleep: set Auto-Lock to Never while walking'; }
+  try { if ('wakeLock' in navigator) { wakeLock = await navigator.wakeLock.request('screen'); event('wake lock', 'screen kept on'); } }
+  catch (e) { event('wake lock', 'refused: ' + e.message); }
 }
-document.addEventListener('visibilitychange', () => { if (nav && nav.started && document.visibilityState === 'visible') keepAwake(); });
+document.addEventListener('visibilitychange', () => {
+  if (!nav || !nav.started) return;
+  event(document.visibilityState === 'visible' ? 'app visible' : 'app hidden', document.visibilityState === 'visible' ? '' : 'GPS and speech pause while hidden');
+  if (document.visibilityState === 'visible') keepAwake();
+});
 
 $('nv-start').addEventListener('click', () => {
-  if (!nav) return;
-  if (nav.started) return;
+  if (!nav || nav.started) return;
   nav.started = true; nav.t0 = Date.now();
   $('nv-start').textContent = 'Running';
-  say('Navigation started. ' + (nav.pack.cues[0] ? 'First junction in ' + fmtDist(nav.pack.cues[0].at) + '.' : ''), true);
-  keepAwake();
-  if (!('geolocation' in navigator)) { alert('No GPS available'); return; }
-  watchId = navigator.geolocation.watchPosition(onFix, (err) => { $('nv-gps').textContent = 'GPS: ' + err.message; },
-    { enableHighAccuracy: true, maximumAge: 2000, timeout: 20000 });
   const meta = store.get('tn.logs', []);
   meta.unshift({ key: nav.logKey, name: nav.pack.name, start: Date.now(), n: 0 });
   store.set('tn.logs', meta.slice(0, 20));
+  event('start', VERSION);
+  say('Navigation started. ' + (nav.pack.cues[0] ? 'First junction in ' + fmtDist(nav.pack.cues[0].at) + '.' : ''), true);
+  keepAwake();
+  if (!('geolocation' in navigator)) { alert('No GPS available'); return; }
+  watchId = navigator.geolocation.watchPosition(onFix, (err) => {
+    $('nv-gps').textContent = 'GPS: ' + err.message; $('nv-gps').className = 'small bad';
+    event('gps error', err.message);
+    if (err.code === 1) say('Location is blocked. Allow location for Safari websites in Settings.', true);
+  }, { enableHighAccuracy: true, maximumAge: 2000, timeout: 20000 });
+  ticker = setInterval(gpsWatch, 1000);
 });
+function gpsWatch() {
+  if (!nav || !nav.started) return;
+  const age = nav.lastFixAny ? (Date.now() - nav.lastFixAny) / 1000 : (Date.now() - nav.t0) / 1000;
+  if (nav.lastFixAny) {
+    $('nv-gps').textContent = `GPS ±${nav.lastAcc} m · ${Math.round(age)} s`;
+    $('nv-gps').className = age > 20 ? 'small bad' : nav.lastAcc > BAD_ACC_M ? 'small warn' : 'small ok';
+  } else $('nv-gps').textContent = `Waiting for GPS… ${Math.round(age)} s`;
+  if (age > 30 && !nav.gpsLost) { nav.gpsLost = true; say('No GPS signal.', true); event('gps lost', `no fix for ${Math.round(age)} s`); }
+}
 $('nv-repeat').addEventListener('click', () => { if (lastText) say(lastText, true); });
 $('nv-stop').addEventListener('click', () => {
   if (nav && nav.started && !confirm('Stop navigation?')) return;
+  if (nav && nav.started) { event('stop'); saveLog(); }
   if (watchId !== null) navigator.geolocation.clearWatch(watchId);
-  watchId = null;
+  watchId = null; clearInterval(ticker);
   if (wakeLock) { wakeLock.release().catch(() => {}); wakeLock = null; }
-  speechSynthesis && speechSynthesis.cancel();
+  try { speechSynthesis.cancel(); } catch (e) {}
   nav = null; $('nv-start').textContent = 'Start';
   show('home');
 });
@@ -243,8 +386,8 @@ $('nv-stop').addEventListener('click', () => {
 function onFix(pos) {
   if (!nav) return;
   const p = [pos.coords.latitude, pos.coords.longitude], acc = pos.coords.accuracy, now = Date.now();
-  $('nv-gps').textContent = `GPS ±${Math.round(acc)} m`;
-  $('nv-gps').className = acc > BAD_ACC_M ? 'small warn' : 'muted small';
+  nav.lastFixAny = now; nav.lastAcc = Math.round(acc); nav.lastP = p;
+  if (nav.gpsLost) { nav.gpsLost = false; say('GPS is back.'); event('gps back', `±${Math.round(acc)} m`); }
   // record
   if (!nav.log.length || now - nav.log[nav.log.length - 1][2] > 4000) {
     nav.log.push([+p[0].toFixed(6), +p[1].toFixed(6), now, Math.round(acc)]);
@@ -252,14 +395,17 @@ function onFix(pos) {
   }
   if (nvMap) {
     if (!meMarker || meMarker._map !== nvMap) meMarker = L.circleMarker(p, { radius: 8, color: '#fff', weight: 3, fillColor: '#2f7fff', fillOpacity: 1 }).addTo(nvMap);
-    meMarker.setLatLng(p); nvMap.panTo(p, { animate: false });
+    meMarker.setLatLng(p);
+    if (nav.follow) centreOn(p);
   }
-  if (acc > BAD_ACC_M) return;
+  renderJunction();
+  if (acc > BAD_ACC_M) { dbg(null, null, 'fix ignored: ±' + Math.round(acc) + ' m'); return; }
   // where are we on the route? Prefer the place that follows on from the last one: the route may pass
   // close to itself (out and back on parallel trails), and GPS jitter must not jump us to the other pass.
   const r = nav.pack.route, wide = nav.off >= 3;
   const lo = wide ? 0 : Math.max(0, nav.idx - 40), hi = wide ? r.length - 1 : Math.min(r.length - 1, nav.idx + 60);
-  const walked = nav.lastFixT ? Math.max(0, (now - nav.lastFixT) / 1000 * 2.0) : 0;   // at most ~2 m/s since last fix
+  const since = wide && nav.offT ? now - nav.offT : now - (nav.lastFixT || now);
+  const walked = Math.max(0, since / 1000 * 2.0);       // at most ~2 m/s
   let best = null;
   for (let i = lo; i < hi; i++) {
     const [t, d] = project(p, r[i], r[i + 1]);
@@ -272,77 +418,87 @@ function onFix(pos) {
   }
   nav.lastFixT = now;
   if (!best) return;
-  if (best.d > OFF_M) {
+  // off route: far from the route, or clearly on another trail that runs near it
+  const other = nearestOther(p);
+  const far = best.d > OFF_M;
+  const parallel = acc <= 25 && best.d > 15 && other && other.d + 8 < best.d;
+  dbg(best, other);
+  if (far || parallel) {
     nav.off++;
-    if (nav.off >= 3) offRoute(p, best, now);
+    if (nav.off === 3) { nav.offT = now; event('off route', `${far ? 'far' : 'on another trail'}: ${Math.round(best.d)} m from route, ${other ? Math.round(other.d) : '-'} m from ${other ? other.s.n : '-'}`, p); }
+    if (nav.off >= 3) offRoute(p, best, other, now, far);
     return;
   }
-  if (nav.off >= 3) { say('Back on route.', true); $('nv-cue').textContent = 'Back on route.'; }
-  nav.off = 0;
+  if (nav.off >= 3) { say('Back on route.', true); setCue('Back on route.'); event('back on route', `${Math.round(best.d)} m from route`, p); }
+  nav.off = 0; nav.offT = 0;
   nav.idx = best.i;
   if (best.al < nav.along - 60) {             // walked back along the route: re-arm the junctions ahead
     nav.along = best.al;
     nav.pack.cues.forEach((c) => { if (c.at > nav.along - 10) delete nav.cueState[c.n]; });
     nav.samples = [];
+    event('walked back', `along ${Math.round(nav.along)} m`, p);
   } else nav.along = Math.max(nav.along, best.al);
   nav.samples.push([now, nav.along]); while (nav.samples.length && now - nav.samples[0][0] > 6 * 60e3) nav.samples.shift();
   cues(now);
   progress(now, p);
 }
+function dbg(best, other, note) {
+  if ($('nv-dbg').hidden) return;
+  $('nv-dbg').textContent = note ? note :
+    `along ${Math.round(nav.along)} · route ${Math.round(best.d)} m · other ${other ? Math.round(other.d) + ' m (' + other.s.n + ')' : '-'} · off ${nav.off} · ${VERSION}`;
+}
 
-function offRoute(p, best, now) {
-  const target = nav.pack.route[best.i];
-  const b = bearing(p, target), dirs = ['north', 'north-east', 'east', 'south-east', 'south', 'south-west', 'west', 'north-west'];
-  const txt = `Off route. The route is ${fmtDist(best.d)} to the ${dirs[Math.round(b / 45) % 8]}.`;
-  $('nv-cue').innerHTML = `<span class="bad">${txt}</span>`;
-  if (now - nav.lastOffSay > 30000) { say(txt, true); nav.lastOffSay = now; }
+function offRoute(p, best, other, now, far) {
+  let txt;
+  const way = other && other.d < 20 ? rejoin(p, other) : null;
+  if (way && way.len < 1500) {
+    const skip = way.al - nav.along > 200 ? ` It skips about ${fmtDist(way.al - nav.along)} of the route.` : '';
+    txt = `Off route, on ${other.s.n}. Follow it ${dirWord(way.dir)}; it rejoins the route in about ${fmtDist(way.len)}.${skip}`;
+  } else {
+    txt = `Off route. The route is ${fmtDist(best.d)} to the ${dirWord(bearing(p, nav.pack.route[best.i]))}.`;
+  }
+  setCue(txt, 'bad');
+  $('lock-cue').textContent = txt;
+  if (now - nav.lastOffSay > 60000 || nav.off === 3) { say(txt, true); nav.lastOffSay = now; event('said', txt, p); }
 }
 
 function cues(now) {
   const cs = nav.pack.cues;
   if (nav.along > nav.pack.length_m - 25 && !nav.finished) {
-    nav.finished = true; say('You are back at the lot. Walk finished.', true);
-    $('nv-cue').textContent = 'Finished.'; setView('', 'Finished.'); $('nv-next').textContent = ''; saveLog(); return;
+    nav.finished = true; say('You are back at the lot. Walk finished.', true); event('finished');
+    setCue('Finished.'); clearJunction(); $('nv-next').textContent = ''; saveLog(); return;
   }
   if (nav.finished) return;
-  const next = cs.find((c) => !(nav.cueState[c.n] || {}).done);
-  if (!next) {
-    if (nav.along > nav.pack.length_m - 30 && !nav.finished) { nav.finished = true; say('You are back at the lot. Walk finished.', true); $('nv-cue').textContent = 'Finished.'; saveLog(); }
-    return;
+  // junctions already well behind you (started mid-route, or a GPS gap): mark them passed, silently
+  for (const c of cs) {
+    const sc = nav.cueState[c.n] || (nav.cueState[c.n] = {});
+    if (!sc.done && c.at - nav.along < -150) { sc.done = true; event('junction skipped', `${c.n}`); }
   }
+  const next = cs.find((c) => !(nav.cueState[c.n] || {}).done);
+  if (!next) return;
   const st = nav.cueState[next.n] || (nav.cueState[next.n] = {});
   const d = next.at - nav.along;
   const after = cs.find((c) => c.at > next.at);
   $('nv-next').textContent = `Junction ${next.n}/${cs.length} in ${fmtDist(Math.max(0, d))}`;
-  if (nav.clearAt && nav.along > nav.clearAt && nav.shown !== next.n) { setView('', $('nv-cue').textContent); nav.clearAt = 0; }
-  if (d <= HEADS_UP_M && d > -CONFIRM_M + 5 && nav.shown !== next.n) {
-    nav.clearAt = 0;
-    nav.shown = next.n;
-    $('nv-cue').textContent = next.text;
-    setView(junctionSVG(nav.pack, next), next.text);
-  }
+  // the drawing stays until 80 m past a junction, or until the next one is near
+  if (nav.viewCue && nav.viewCue !== next && nav.along > nav.viewCue.at + 80) { clearJunction(); setCue('Next: ' + next.text); }
+  if (!nav.viewCue && !$('nv-card').classList.contains('alert') && $('nv-cue').textContent.indexOf('Next: ') !== 0 && d > HEADS_UP_M) setCue('Next: ' + next.text);
+  if (d <= HEADS_UP_M && d > -CONFIRM_M && nav.viewCue !== next) { showJunction(next); setCue(next.text); }
   if (d <= HEADS_UP_M && d > AT_M && !st.heads) {
-    st.heads = true;
-    $('nv-cue').textContent = next.text;
-    setView(junctionSVG(nav.pack, next), next.text);
-    say(`In ${fmtDist(d)}: ${next.text}`);
+    st.heads = true; say(`In ${fmtDist(d)}: ${next.text}`); event('heads-up', `${next.n}: ${Math.round(d)} m`);
   }
   if (d <= AT_M && d > -CONFIRM_M && !st.at) {
     st.at = true;
-    $('nv-cue').textContent = next.text;
-    setView(junctionSVG(nav.pack, next), next.text);
     const close = after && after.at - next.at < 60 ? ` Then in ${fmtDist(after.at - next.at)}, ${after.text}` : '';
-    say(next.text + close, true);
+    say(next.text + close, true); event('junction', `${next.n}: ${next.text}`);
   }
   if (d <= -CONFIRM_M + 5 && !st.done) {
-    if (d < -150) { st.done = true; return; }   // long past (GPS gap): skip silently
     st.done = true;
+    if (d < -150) { event('junction skipped', `${next.n} (GPS gap)`); return; }
     const nx = after ? ` Next junction in ${fmtDist(after.at - nav.along)}.` : '';
     say(`Good. ${next.to ? 'On ' + next.to + '.' : ''}${nx}`);
-    $('nv-cue').textContent = after ? `On ${next.to}. Next: ${after.text}` : `On ${next.to}.`;
-    nav.clearAt = next.at + 80;
+    setCue(after ? `On ${next.to}. Next: ${after.text}` : `On ${next.to}.`);
   }
-  // reassurance on long quiet stretches
   if (now - lastSpoken > 5 * 60e3 && d > HEADS_UP_M) say(`Still on route. Next junction in ${fmtDist(d)}.`);
 }
 
@@ -355,35 +511,31 @@ function progress(now, p) {
   }
   const eta = new Date(now + left / 1000 / kmh * 3600e3);
   const ss = sunset(p[0], p[1], new Date());
-  $('nv-prog').textContent = `${fmtDist(nav.along)} done · ${fmtDist(left)} left · ${kmh.toFixed(1)} km/h`;
+  $('nv-prog').textContent = `${fmtDist(nav.along)} · ${fmtDist(left)} left · ${kmh.toFixed(1)} km/h`;
   if (ss) {
     const margin = (ss - eta) / 60e3;
-    $('nv-day').innerHTML = `Back ~${fmtTime(eta)} · sunset ${fmtTime(ss)}`;
+    $('nv-day').innerHTML = `back ${fmtTime(eta).replace(/ ?[AP]M/i,'')} · sun ${fmtTime(ss).replace(/ ?[AP]M/i,'')}`;
     $('nv-day').className = margin < 0 ? 'small bad' : margin < 30 ? 'small warn' : 'small';
-    if (margin < 20 && !nav.warnedDark) { nav.warnedDark = true; say(`Daylight warning. At this pace you finish about ${fmtTime(eta)}, sunset is ${fmtTime(ss)}. Consider a shorter way back.`, true); }
+    if (margin < 20 && !nav.warnedDark) { nav.warnedDark = true; say(`Daylight warning. At this pace you finish about ${fmtTime(eta)}, sunset is ${fmtTime(ss)}. Consider a shorter way back.`, true); event('daylight warning'); }
   }
 }
 
 function saveLog() {
   if (!nav) return;
   store.set(nav.logKey, nav.log);
+  store.set(nav.logKey + '.ev', nav.ev);
   const meta = store.get('tn.logs', []); const m = meta.find((x) => x.key === nav.logKey);
   if (m) { m.n = nav.log.length; store.set('tn.logs', meta); }
 }
 function shareLog(key, name) {
-  const pts = store.get(key, []);
-  const gpx = `<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="Trip-nav ${VERSION}" xmlns="http://www.topografix.com/GPX/1/1"><trk><name>${name.replace(/[<&]/g, '')}</name><trkseg>` +
-    pts.map((q) => `<trkpt lat="${q[0]}" lon="${q[1]}"><time>${new Date(q[2]).toISOString()}</time></trkpt>`).join('') + '</trkseg></trk></gpx>';
+  const pts = store.get(key, []), ev = store.get(key + '.ev', []);
+  const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;');
+  const wpts = ev.filter((e) => e.lat != null).map((e) => `<wpt lat="${e.lat}" lon="${e.lon}"><time>${new Date(e.t).toISOString()}</time><name>${esc(e.type)}</name><desc>${esc(e.text)}</desc></wpt>`).join('');
+  const gpx = `<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="Trip-nav ${VERSION}" xmlns="http://www.topografix.com/GPX/1/1">${wpts}<trk><name>${esc(name)}</name><trkseg>` +
+    pts.map((q) => `<trkpt lat="${q[0]}" lon="${q[1]}"><time>${new Date(q[2]).toISOString()}</time><desc>acc ${q[3] || ''} m</desc></trkpt>`).join('') + '</trkseg></trk></gpx>';
   const file = new File([gpx], 'Trip-nav-' + new Date(pts.length ? pts[0][2] : Date.now()).toISOString().slice(0, 16).replace(/[:T]/g, '-') + '.gpx', { type: 'application/gpx+xml' });
   if (navigator.canShare && navigator.canShare({ files: [file] })) navigator.share({ files: [file], title: name }).catch(() => {});
   else { const a = document.createElement('a'); a.href = URL.createObjectURL(file); a.download = file.name; a.click(); }
-}
-
-/* the junction drawing shows on the nav screen and on the pocket-lock screen */
-function setView(svg, text) {
-  $('nv-view').innerHTML = svg;
-  $('lock-view').innerHTML = svg;
-  if (text) $('lock-cue').textContent = text;
 }
 
 /* ---------- pocket lock ---------- */

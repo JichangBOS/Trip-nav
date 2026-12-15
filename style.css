@@ -29,15 +29,37 @@ code { background: #e6e1d6; padding: 1px 4px; border-radius: 3px; }
 details { margin-top: 14px; }
 summary { font-weight: 600; }
 
-/* navigation */
-#nav { background: #10201a; color: #f1f1ea; }
-#nv-top { display: flex; justify-content: space-between; padding: 8px 12px; }
-#nv-gps { color: #9fb6a8; }
-#nv-cue { font-size: 25px; line-height: 1.25; font-weight: 650; padding: 6px 14px 10px; min-height: 96px; }
+/* navigation: the map fills the screen; the cue card and the buttons float over it */
+#nav { background: #10201a; color: #f1f1ea; padding-top: 0; }
+#nav.active { position: fixed; inset: 0; }
+#nv-map { position: absolute; inset: 0; z-index: 1; }
+#nv-card { position: absolute; top: 0; left: 0; right: 0; z-index: 10; background: rgba(16, 32, 26, 0.93);
+  padding: calc(6px + env(safe-area-inset-top)) 12px 8px; border-radius: 0 0 14px 14px; }
+#nv-card.alert { background: rgba(110, 30, 20, 0.95); }
+#nv-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+#nv-gps { background: none; border: 0; padding: 2px 0; color: #9fb6a8; }
+#nv-gps.ok { color: #8fd6a6; } #nv-gps.warn { color: #ffb35c; } #nv-gps.bad { color: #ff7a66; }
+#nv-next { color: #cfd8d2; }
+#nv-cue { font-size: 18px; line-height: 1.3; font-weight: 650; margin-top: 4px;
+  display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
 #nv-view { display: flex; justify-content: center; }
-#nv-view svg { width: 70vw; max-width: 300px; height: auto; background: #0b1712; border-radius: 12px; }
-#nv-bar { display: flex; justify-content: space-between; padding: 6px 12px; color: #cfd8d2; }
-#nv-buttons { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; padding: 8px 12px calc(12px + env(safe-area-inset-bottom)); }
+#nv-view:empty { display: none; }
+#nv-view svg { height: 34vh; width: auto; max-width: 90vw; margin-top: 6px; background: #0b1712; border-radius: 12px; }
+#nv-mapbtns { position: absolute; right: 10px; bottom: calc(118px + env(safe-area-inset-bottom)); z-index: 11;
+  display: flex; flex-direction: column; gap: 8px; }
+#nv-mapbtns button { width: 46px; height: 46px; border-radius: 23px; border: 0; background: #fff; color: #1f3b2d;
+  font-size: 22px; box-shadow: 0 1px 4px #0005; }
+#nv-mapbtns button.on { background: #2f7fff; color: #fff; }
+#nv-bottom { position: absolute; left: 0; right: 0; bottom: 0; z-index: 10; background: rgba(16, 32, 26, 0.93);
+  padding: 6px 10px calc(8px + env(safe-area-inset-bottom)); border-radius: 14px 14px 0 0; }
+#nv-bar { display: flex; justify-content: space-between; color: #cfd8d2; padding: 0 2px 6px; }
+#nv-buttons { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+#nv-buttons .btn { padding: 10px 4px; font-size: 15px; }
+#nv-dbg { font: 11px ui-monospace, Menlo, monospace; color: #ffd34d; padding: 0 2px 6px; }
+/* full-screen map: card only when a junction is near or you are off route; buttons hidden */
+#nav.full #nv-card:not(.jn):not(.alert) { display: none; }
+#nav.full #nv-bottom { display: none; }
+#nav.full #nv-mapbtns { bottom: calc(20px + env(safe-area-inset-bottom)); }
 .warn { color: #ffb35c; }
 .bad { color: #ff7a66; }
 
