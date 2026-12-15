@@ -52,3 +52,6 @@ summary { font-weight: 600; }
 .leaflet-container { background: #ece8dc; }
 .cue-pin { background: #1f3b2d; color: #fff; border-radius: 50%; width: 20px; height: 20px; font-size: 11px;
   line-height: 20px; text-align: center; border: 2px solid #fff; }
+
+#lock-view { width: min(82vw, 360px); }
+#lock-view svg { width: 100%; height: auto; display: block; }

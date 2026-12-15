@@ -1,7 +1,7 @@
 /* Trip-nav: junction-by-junction trail navigation (offline, voice).
    Route files come from the planner: tools/navpack.py -> <plan>-<route>.tnav.json */
 'use strict';
-const VERSION = 'v0.1.2';
+const VERSION = 'v0.1.3';
 const HEADS_UP_M = 70;     // heads-up distance before a junction
 const AT_M = 18;           // speak the cue this close to the junction
 const CONFIRM_M = 35;      // confirm after passing the junction
@@ -302,7 +302,7 @@ function cues(now) {
   const cs = nav.pack.cues;
   if (nav.along > nav.pack.length_m - 25 && !nav.finished) {
     nav.finished = true; say('You are back at the lot. Walk finished.', true);
-    $('nv-cue').textContent = 'Finished.'; $('nv-view').innerHTML = ''; $('nv-next').textContent = ''; saveLog(); return;
+    $('nv-cue').textContent = 'Finished.'; setView('', 'Finished.'); $('nv-next').textContent = ''; saveLog(); return;
   }
   if (nav.finished) return;
   const next = cs.find((c) => !(nav.cueState[c.n] || {}).done);
@@ -314,21 +314,23 @@ function cues(now) {
   const d = next.at - nav.along;
   const after = cs.find((c) => c.at > next.at);
   $('nv-next').textContent = `Junction ${next.n}/${cs.length} in ${fmtDist(Math.max(0, d))}`;
+  if (nav.clearAt && nav.along > nav.clearAt && nav.shown !== next.n) { setView('', $('nv-cue').textContent); nav.clearAt = 0; }
   if (d <= HEADS_UP_M && d > -CONFIRM_M + 5 && nav.shown !== next.n) {
+    nav.clearAt = 0;
     nav.shown = next.n;
     $('nv-cue').textContent = next.text;
-    $('nv-view').innerHTML = junctionSVG(nav.pack, next);
+    setView(junctionSVG(nav.pack, next), next.text);
   }
   if (d <= HEADS_UP_M && d > AT_M && !st.heads) {
     st.heads = true;
     $('nv-cue').textContent = next.text;
-    $('nv-view').innerHTML = junctionSVG(nav.pack, next);
+    setView(junctionSVG(nav.pack, next), next.text);
     say(`In ${fmtDist(d)}: ${next.text}`);
   }
   if (d <= AT_M && d > -CONFIRM_M && !st.at) {
     st.at = true;
     $('nv-cue').textContent = next.text;
-    $('nv-view').innerHTML = junctionSVG(nav.pack, next);
+    setView(junctionSVG(nav.pack, next), next.text);
     const close = after && after.at - next.at < 60 ? ` Then in ${fmtDist(after.at - next.at)}, ${after.text}` : '';
     say(next.text + close, true);
   }
@@ -338,7 +340,7 @@ function cues(now) {
     const nx = after ? ` Next junction in ${fmtDist(after.at - nav.along)}.` : '';
     say(`Good. ${next.to ? 'On ' + next.to + '.' : ''}${nx}`);
     $('nv-cue').textContent = after ? `On ${next.to}. Next: ${after.text}` : `On ${next.to}.`;
-    $('nv-view').innerHTML = ''; nav.shown = null;
+    nav.clearAt = next.at + 80;
   }
   // reassurance on long quiet stretches
   if (now - lastSpoken > 5 * 60e3 && d > HEADS_UP_M) say(`Still on route. Next junction in ${fmtDist(d)}.`);
@@ -375,6 +377,13 @@ function shareLog(key, name) {
   const file = new File([gpx], 'Trip-nav-' + new Date(pts.length ? pts[0][2] : Date.now()).toISOString().slice(0, 16).replace(/[:T]/g, '-') + '.gpx', { type: 'application/gpx+xml' });
   if (navigator.canShare && navigator.canShare({ files: [file] })) navigator.share({ files: [file], title: name }).catch(() => {});
   else { const a = document.createElement('a'); a.href = URL.createObjectURL(file); a.download = file.name; a.click(); }
+}
+
+/* the junction drawing shows on the nav screen and on the pocket-lock screen */
+function setView(svg, text) {
+  $('nv-view').innerHTML = svg;
+  $('lock-view').innerHTML = svg;
+  if (text) $('lock-cue').textContent = text;
 }
 
 /* ---------- pocket lock ---------- */
