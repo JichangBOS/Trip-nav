@@ -1,7 +1,7 @@
 /* Trip-nav: junction-by-junction trail navigation (offline, voice).
    Route files come from the planner: tools/navpack.py -> <plan>-<route>.tnav.json */
 'use strict';
-const VERSION = 'v0.1.1';
+const VERSION = 'v0.1.2';
 const HEADS_UP_M = 70;     // heads-up distance before a junction
 const AT_M = 18;           // speak the cue this close to the junction
 const CONFIRM_M = 35;      // confirm after passing the junction
@@ -255,24 +255,36 @@ function onFix(pos) {
     meMarker.setLatLng(p); nvMap.panTo(p, { animate: false });
   }
   if (acc > BAD_ACC_M) return;
-  // where are we on the route: search forward from the last position (the route can pass the same path twice)
-  const r = nav.pack.route, lo = Math.max(0, nav.idx - 15), hi = Math.min(r.length - 1, nav.idx + 120);
+  // where are we on the route? Prefer the place that follows on from the last one: the route may pass
+  // close to itself (out and back on parallel trails), and GPS jitter must not jump us to the other pass.
+  const r = nav.pack.route, wide = nav.off >= 3;
+  const lo = wide ? 0 : Math.max(0, nav.idx - 40), hi = wide ? r.length - 1 : Math.min(r.length - 1, nav.idx + 60);
+  const walked = nav.lastFixT ? Math.max(0, (now - nav.lastFixT) / 1000 * 2.0) : 0;   // at most ~2 m/s since last fix
   let best = null;
   for (let i = lo; i < hi; i++) {
     const [t, d] = project(p, r[i], r[i + 1]);
     const al = nav.cum[i] + t * (nav.cum[i + 1] - nav.cum[i]);
-    const penalty = al < nav.along - 40 ? 1000 : 0;          // do not jump backwards
-    if (!best || d + penalty < best.d + best.pen) best = { i, d, al, pen: penalty };
+    const ahead = al - nav.along;
+    let cost = d;
+    if (ahead > walked + 40) cost += (ahead - walked - 40) * 0.5;   // jumping ahead along the route is unlikely
+    if (ahead < -40) cost += (-ahead - 40) * 0.1;                     // going back is possible (a turn-around)
+    if (!best || cost < best.cost) best = { i, d, al, cost };
   }
+  nav.lastFixT = now;
   if (!best) return;
   if (best.d > OFF_M) {
     nav.off++;
     if (nav.off >= 3) offRoute(p, best, now);
     return;
   }
-  if (nav.off >= 3) say('Back on route.', true);
+  if (nav.off >= 3) { say('Back on route.', true); $('nv-cue').textContent = 'Back on route.'; }
   nav.off = 0;
-  nav.idx = best.i; nav.along = Math.max(nav.along, best.al);
+  nav.idx = best.i;
+  if (best.al < nav.along - 60) {             // walked back along the route: re-arm the junctions ahead
+    nav.along = best.al;
+    nav.pack.cues.forEach((c) => { if (c.at > nav.along - 10) delete nav.cueState[c.n]; });
+    nav.samples = [];
+  } else nav.along = Math.max(nav.along, best.al);
   nav.samples.push([now, nav.along]); while (nav.samples.length && now - nav.samples[0][0] > 6 * 60e3) nav.samples.shift();
   cues(now);
   progress(now, p);
@@ -302,6 +314,11 @@ function cues(now) {
   const d = next.at - nav.along;
   const after = cs.find((c) => c.at > next.at);
   $('nv-next').textContent = `Junction ${next.n}/${cs.length} in ${fmtDist(Math.max(0, d))}`;
+  if (d <= HEADS_UP_M && d > -CONFIRM_M + 5 && nav.shown !== next.n) {
+    nav.shown = next.n;
+    $('nv-cue').textContent = next.text;
+    $('nv-view').innerHTML = junctionSVG(nav.pack, next);
+  }
   if (d <= HEADS_UP_M && d > AT_M && !st.heads) {
     st.heads = true;
     $('nv-cue').textContent = next.text;
@@ -321,7 +338,7 @@ function cues(now) {
     const nx = after ? ` Next junction in ${fmtDist(after.at - nav.along)}.` : '';
     say(`Good. ${next.to ? 'On ' + next.to + '.' : ''}${nx}`);
     $('nv-cue').textContent = after ? `On ${next.to}. Next: ${after.text}` : `On ${next.to}.`;
-    $('nv-view').innerHTML = '';
+    $('nv-view').innerHTML = ''; nav.shown = null;
   }
   // reassurance on long quiet stretches
   if (now - lastSpoken > 5 * 60e3 && d > HEADS_UP_M) say(`Still on route. Next junction in ${fmtDist(d)}.`);
