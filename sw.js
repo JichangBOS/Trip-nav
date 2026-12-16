@@ -1,5 +1,5 @@
 /* Offline cache for the app itself. Route files live in the page's storage. */
-const CACHE = 'trip-nav-v0.2.1';
+const CACHE = 'trip-nav-v0.2.2';
 const FILES = ['./', 'index.html', 'app.js', 'style.css', 'manifest.webmanifest', 'vendor/leaflet.js', 'vendor/leaflet.css',
   'icons/icon-180.png', 'icons/icon-192.png', 'icons/icon-512.png'];
 self.addEventListener('install', (e) => { e.waitUntil(caches.open(CACHE).then((c) => c.addAll(FILES)).then(() => self.skipWaiting())); });

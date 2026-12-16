@@ -1,7 +1,7 @@
 /* Trip-nav: junction-by-junction trail navigation (offline, voice).
    Route files come from the planner: tools/navpack.py -> <plan>-<route>.tnav.json */
 'use strict';
-const VERSION = 'v0.2.1';
+const VERSION = 'v0.2.2';
 const HEADS_UP_M = 70;     // heads-up distance before a junction
 const AT_M = 18;           // speak the cue this close to the junction
 const CONFIRM_M = 35;      // confirm after passing the junction
@@ -163,8 +163,8 @@ $('pv-del').addEventListener('click', () => {
 
 /* ---------- junction view ---------- */
 function junctionSVG(pack, cue, me) {
-  const c = cue.ll;
-  const before = alongPoint(pack, cue.i, -25);
+  const c = cue.ll, sg = cue.rev ? -1 : 1;
+  const before = alongPoint(pack, cue.i, -25 * sg);
   const hd = bearing(before, c) * Math.PI / 180;
   const S = 1.6, CX = 110, CY = 130;
   const k = Math.cos(c[0] * Math.PI / 180);
@@ -179,7 +179,8 @@ function junctionSVG(pack, cue, me) {
   pack.lines.filter((ln) => near(ln.g)).forEach((ln) => {
     s += pl(ln.g, `fill="none" stroke="${ln.road ? '#6d6d66' : '#5c5a4f'}" stroke-width="${ln.road ? 10 : 7}" stroke-linecap="round" stroke-linejoin="round"`);
   });
-  const inPts = slice(pack, cue.i, -45), outPts = slice(pack, cue.i, 55);
+  const inPts = slice(pack, cue.i, -45 * sg);
+  const outPts = cue.rev ? slice(pack, cue.i, -55).reverse() : slice(pack, cue.i, 55);
   s += pl(inPts, 'fill="none" stroke="#7aa6d6" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"');
   s += pl(outPts, 'fill="none" stroke="#4fd17f" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"');
   const e = tr(outPts[outPts.length - 1]), e0 = tr(outPts[Math.max(0, outPts.length - 2)]);
@@ -252,18 +253,18 @@ function rejoin(p, other) {
   const push = (j, d, from) => { if (D.has(j) && D.get(j) <= d) return; D.set(j, d); prev.set(j, from); heap.push([d, j]); };
   const s = other.s;
   push(s.ja, dist(p, N[s.ja].ll), -1); push(s.jb, dist(p, N[s.jb].ll), -1);
-  const minAl = nav.along - 30;
+  const ok = (a) => nav.dir > 0 ? a >= nav.pos - 30 : a <= nav.pos + 30;   // rejoin ahead, in the direction you walk
   while (heap.length) {
     heap.sort((a, b) => b[0] - a[0]);
     const [d, j] = heap.pop();
     if (d > D.get(j)) continue;
     if (d > 2500) break;
-    const al = N[j].als.filter((a) => a >= minAl);
+    const al = N[j].als.filter(ok);
     if (al.length) {                            // reached the route
       const path = []; for (let x = j; x !== -1; x = prev.get(x)) path.unshift(N[x].ll);
       let acc = 0, aim = path[path.length - 1];
       for (let k = 0; k < path.length; k++) { acc = dist(p, path[k]); if (acc > 25) { aim = path[k]; break; } }
-      return { len: d, al: Math.min(...al), dir: bearing(p, aim) };
+      return { len: d, al: nav.dir > 0 ? Math.min(...al) : Math.max(...al), dir: bearing(p, aim) };
     }
     for (const [k, L] of N[j].adj) push(k, d + L, j);
   }
@@ -285,7 +286,7 @@ let nav = null, wakeLock = null, nvMap = null, meMarker = null, watchId = null, 
 function openNav(pack) {
   const cum = [0];
   for (let i = 1; i < pack.route.length; i++) cum.push(cum[i - 1] + dist(pack.route[i - 1], pack.route[i]));
-  nav = { pack, cum, idx: 0, along: 0, cueState: {}, off: 0, lastOffSay: 0, started: false, follow: true,
+  nav = { pack, cum, idx: 0, along: 0, pos: 0, peak: 0, dir: 1, ralong: 0, rcueState: {}, cueState: {}, off: 0, lastOffSay: 0, started: false, follow: true,
           log: [], ev: [], logKey: 'tn.log.' + Date.now(), samples: [], warnedDark: false, lastFixAny: 0 };
   nav.net = buildNet(pack, cum);
   setCue('Press Start at the lot. Keep the screen on; put the phone in a pocket with the lock on.');
@@ -414,7 +415,9 @@ function onFix(pos) {
   for (let i = lo; i < hi; i++) {
     const [t, d] = project(p, r[i], r[i + 1]);
     const al = nav.cum[i] + t * (nav.cum[i + 1] - nav.cum[i]);
-    const ahead = al - nav.along;
+    // measured from your progress, which only moves on (forward, or backward in return mode); not from the
+    // last matched point, which GPS jitter can flip onto the other leg of an out-and-back trail
+    const ahead = nav.dir > 0 ? al - nav.along : (nav.pack.length_m - al) - nav.ralong;
     let cost = d;
     if (ahead > walked + 40) cost += (ahead - walked - 40) * 0.5;   // jumping ahead along the route is unlikely
     if (ahead < -40) cost += (-ahead - 40) * 0.1;                     // going back is possible (a turn-around)
@@ -436,19 +439,50 @@ function onFix(pos) {
   if (nav.off >= 3) { say('Back on route.', true); setCue('Back on route.'); event('back on route', `${Math.round(best.d)} m from route`, p); }
   nav.off = 0; nav.offT = 0;
   nav.idx = best.i;
-  if (best.al < nav.along - 60) {             // walked back along the route: re-arm the junctions ahead
-    nav.along = best.al;
-    nav.pack.cues.forEach((c) => { if (c.at > nav.along - 10) delete nav.cueState[c.n]; });
-    nav.doneFrom = Math.min(nav.doneFrom, nav.along);
-    nav.samples = [];
-    event('walked back', `along ${Math.round(nav.along)} m`, p);
-  } else nav.along = Math.max(nav.along, best.al);
-  nav.samples.push([now, nav.along]); while (nav.samples.length && now - nav.samples[0][0] > 6 * 60e3) nav.samples.shift();
+  progressOnRoute(best.al, p);
+  nav.samples.push([now, nav.dir > 0 ? nav.along : nav.ralong]); while (nav.samples.length && now - nav.samples[0][0] > 6 * 60e3) nav.samples.shift();
   if (nav.doneFrom == null) nav.doneFrom = nav.along;
   drawDone();
   cues(now);
   progress(now, p);
 }
+// where you are along the route, and which way you are walking it
+function progressOnRoute(al, p) {
+  const L = nav.pack.length_m, rc = nav.pack.rcues;
+  nav.pos = al;
+  if (nav.dir > 0) {
+    if (al < nav.along - 60) {                 // walked back along the route
+      if (rc && rc.length && nav.peak - al > 120) { startReturn(al, p); return; }
+      nav.along = al;
+      nav.pack.cues.forEach((c) => { if (c.at > nav.along - 10) delete nav.cueState[c.n]; });
+      nav.samples = [];
+      nav.doneFrom = Math.min(nav.doneFrom, nav.along);
+      event('walked back', `along ${Math.round(nav.along)} m`, p);
+    } else nav.along = Math.max(nav.along, al);
+    nav.peak = Math.max(nav.peak, nav.along);
+  } else {
+    const r = L - al;
+    if (r < nav.ralong - 60) {                 // turned around again: continue the planned route
+      if (r < nav.ralong - 120) { resumeForward(al, p); return; }
+    } else nav.ralong = Math.max(nav.ralong, r);
+  }
+}
+function startReturn(al, p) {
+  const L = nav.pack.length_m;
+  nav.dir = -1; nav.ralong = L - al; nav.rcueState = {};
+  nav.pack.rcues.forEach((c) => { if (c.at < nav.ralong + 5) nav.rcueState[c.n] = { done: true }; });
+  nav.samples = []; clearJunction();
+  const msg = 'You are walking back the way you came. I will guide you back to the start. Turn around again to continue the planned route.';
+  say(msg, true); setCue(msg); event('return mode', `turned back at ${Math.round(nav.peak)} m`, p);
+}
+function resumeForward(al, p) {
+  nav.dir = 1; nav.along = al; nav.peak = al;
+  nav.pack.cues.forEach((c) => { if (c.at > al - 10) delete nav.cueState[c.n]; else nav.cueState[c.n] = { done: true }; });
+  nav.samples = []; clearJunction();
+  say('You are back on the planned direction. Continuing the route.', true); setCue('Continuing the planned route.');
+  event('forward again', `at ${Math.round(al)} m`, p);
+}
+
 // the part of the route already walked, in another colour: it also shows the direction of the walk
 function drawDone() {
   if (!nav.doneLine) return;
@@ -469,7 +503,8 @@ function offRoute(p, best, other, now, far) {
   let txt;
   const way = other && other.d < 20 ? rejoin(p, other) : null;
   if (way && way.len < 1500) {
-    const skip = way.al - nav.along > 200 ? ` It skips about ${fmtDist(way.al - nav.along)} of the route.` : '';
+    const gap = (way.al - nav.pos) * nav.dir;
+    const skip = gap > 200 ? ` It skips about ${fmtDist(gap)} of the route.` : '';
     txt = `Off route, on ${other.s.n}. Follow it ${dirWord(way.dir)}; it rejoins the route in about ${fmtDist(way.len)}.${skip}`;
   } else {
     txt = `Off route. The route is ${fmtDist(best.d)} to the ${dirWord(bearing(p, nav.pack.route[best.i]))}.`;
@@ -480,25 +515,28 @@ function offRoute(p, best, other, now, far) {
 }
 
 function cues(now) {
-  const cs = nav.pack.cues;
-  if (nav.along > nav.pack.length_m - 25 && !nav.finished) {
-    nav.finished = true; say('You are back at the lot. Walk finished.', true); event('finished');
+  const back = nav.dir < 0;
+  const cs = back ? nav.pack.rcues : nav.pack.cues, CS = back ? nav.rcueState : nav.cueState;
+  const prog = back ? nav.ralong : nav.along;
+  if (prog > nav.pack.length_m - 25 && !nav.finished) {
+    nav.finished = true; say(back ? 'You are back at the start. Walk finished.' : 'You are back at the lot. Walk finished.', true); event('finished');
     setCue('Finished.'); clearJunction(); $('nv-next').textContent = ''; saveLog(); return;
   }
   if (nav.finished) return;
   // junctions already well behind you (started mid-route, or a GPS gap): mark them passed, silently
   for (const c of cs) {
-    const sc = nav.cueState[c.n] || (nav.cueState[c.n] = {});
-    if (!sc.done && c.at - nav.along < -150) { sc.done = true; event('junction skipped', `${c.n}`); }
+    const sc = CS[c.n] || (CS[c.n] = {});
+    if (!sc.done && c.at - prog < -150) { sc.done = true; event('junction skipped', `${c.n}`); }
   }
-  const next = cs.find((c) => !(nav.cueState[c.n] || {}).done);
+  const next = cs.find((c) => !(CS[c.n] || {}).done);
+  const tag = back ? ' (back)' : '';
   if (!next) return;
-  const st = nav.cueState[next.n] || (nav.cueState[next.n] = {});
-  const d = next.at - nav.along;
+  const st = CS[next.n] || (CS[next.n] = {});
+  const d = next.at - prog;
   const after = cs.find((c) => c.at > next.at);
-  $('nv-next').textContent = `Junction ${next.n}/${cs.length} in ${fmtDist(Math.max(0, d))}`;
+  $('nv-next').textContent = `${back ? 'Return: j' : 'J'}unction ${next.n}/${cs.length} in ${fmtDist(Math.max(0, d))}`;
   // the drawing stays until 80 m past a junction, or until the next one is near
-  if (nav.viewCue && nav.viewCue !== next && nav.along > nav.viewCue.at + 80) { clearJunction(); setCue('Next: ' + next.text); }
+  if (nav.viewCue && nav.viewCue !== next && prog > nav.viewCue.at + 80) { clearJunction(); setCue('Next: ' + next.text); }
   if (!nav.viewCue && !$('nv-card').classList.contains('alert') && $('nv-cue').textContent.indexOf('Next: ') !== 0 && d > HEADS_UP_M) setCue('Next: ' + next.text);
   if (d <= HEADS_UP_M && d > -CONFIRM_M && nav.viewCue !== next) { showJunction(next); setCue(next.text); }
   if (d <= HEADS_UP_M && d > AT_M && !st.heads) {
@@ -512,7 +550,7 @@ function cues(now) {
   if (d <= -CONFIRM_M + 5 && !st.done) {
     st.done = true;
     if (d < -150) { event('junction skipped', `${next.n} (GPS gap)`); return; }
-    const nx = after ? ` Next junction in ${fmtDist(after.at - nav.along)}.` : '';
+    const nx = after && after.at - prog > 25 ? ` Next junction in ${fmtDist(after.at - prog)}.` : '';
     say(`Good. ${next.to ? 'On ' + next.to + '.' : ''}${nx}`);
     setCue(after ? `On ${next.to}. Next: ${after.text}` : `On ${next.to}.`);
   }
@@ -520,7 +558,7 @@ function cues(now) {
 }
 
 function progress(now, p) {
-  const left = nav.pack.length_m - nav.along;
+  const done = nav.dir > 0 ? nav.along : nav.ralong, left = nav.pack.length_m - done;
   let kmh = DEFAULT_KMH;
   if (nav.samples.length > 3) {
     const [t0, a0] = nav.samples[0], [t1, a1] = nav.samples[nav.samples.length - 1];
@@ -528,7 +566,8 @@ function progress(now, p) {
   }
   const eta = new Date(now + left / 1000 / kmh * 3600e3);
   const ss = sunset(p[0], p[1], new Date());
-  $('nv-prog').textContent = `${fmtDist(nav.along)} · ${fmtDist(left)} left · ${kmh.toFixed(1)} km/h`;
+  $('nv-prog').textContent = `${nav.dir > 0 ? '' : '↩ '}${fmtDist(left)} to the start · ${kmh.toFixed(1)} km/h`.replace(/^(?!↩)/, '');
+  if (nav.dir > 0) $('nv-prog').textContent = `${fmtDist(nav.along)} · ${fmtDist(left)} left · ${kmh.toFixed(1)} km/h`;
   if (ss) {
     const margin = (ss - eta) / 60e3;
     $('nv-day').innerHTML = `back ${fmtTime(eta).replace(/ ?[AP]M/i,'')} · sun ${fmtTime(ss).replace(/ ?[AP]M/i,'')}`;
