@@ -1,7 +1,7 @@
 /* Trip-nav: junction-by-junction trail navigation (offline, voice).
    Route files come from the planner: tools/navpack.py -> <plan>-<route>.tnav.json */
 'use strict';
-const VERSION = 'v0.2.2';
+const VERSION = 'v0.2.3';
 const HEADS_UP_M = 70;     // heads-up distance before a junction
 const AT_M = 18;           // speak the cue this close to the junction
 const CONFIRM_M = 35;      // confirm after passing the junction
@@ -407,6 +407,8 @@ function onFix(pos) {
   if (acc > BAD_ACC_M) { dbg(null, null, 'fix ignored: ±' + Math.round(acc) + ' m'); return; }
   // where are we on the route? Prefer the place that follows on from the last one: the route may pass
   // close to itself (out and back on parallel trails), and GPS jitter must not jump us to the other pass.
+  nav.hist = (nav.hist || []).filter((h) => now - h[0] < 120e3); nav.hist.push([now, p]);
+  const head = heading(p);
   const r = nav.pack.route, wide = nav.off >= 3;
   const lo = wide ? 0 : Math.max(0, nav.idx - 40), hi = wide ? r.length - 1 : Math.min(r.length - 1, nav.idx + 60);
   const since = wide && nav.offT ? now - nav.offT : now - (nav.lastFixT || now);
@@ -418,15 +420,37 @@ function onFix(pos) {
     // measured from your progress, which only moves on (forward, or backward in return mode); not from the
     // last matched point, which GPS jitter can flip onto the other leg of an out-and-back trail
     const ahead = nav.dir > 0 ? al - nav.along : (nav.pack.length_m - al) - nav.ralong;
-    let cost = d;
-    if (ahead > walked + 40) cost += (ahead - walked - 40) * 0.5;   // jumping ahead along the route is unlikely
+    let cost = d, diff = null;
+    if (head !== null) {                                              // the way you are walking vs the way the route goes
+      let seg = bearing(r[i], r[i + 1]); if (nav.dir < 0) seg = (seg + 180) % 360;
+      diff = Math.abs((head - seg + 540) % 360 - 180);
+      if (diff > 120) cost += 25; else if (diff > 60) cost += 8;
+    }
+    // jumping ahead along the route is unlikely while on it. After being off route it may be a shortcut,
+    // accepted only when you are clearly walking the route's way there
+    if (ahead > walked + 40) cost += (ahead - walked - 40) * (wide && diff !== null && diff < 50 ? 0.005 : 0.5);
     if (ahead < -40) cost += (-ahead - 40) * 0.1;                     // going back is possible (a turn-around)
-    if (!best || cost < best.cost) best = { i, d, al, cost };
+    if (!best || cost < best.cost) best = { i, d, al, cost, diff };
   }
   nav.lastFixT = now;
   if (!best) return;
   // off route: far from the route, or clearly on another trail that runs near it
   const other = nearestOther(p);
+  // the way you walk compared with the route's own forward direction at the matched point
+  best.fwd = head === null ? null : Math.abs((head - bearing(r[best.i], r[best.i + 1]) + 540) % 360 - 180);
+  // back on route needs to be clearly on it (hysteresis): within 22 m, walking its way, two fixes running
+  if (nav.off >= 3) {
+    // ...and your direction must be measured along the route (not still the way you came in from the side)
+    const onIt = best.d <= 22 && best.diff !== null && best.diff < 50;
+    nav.backCount = onIt ? (nav.backCount || 0) + 1 : 0;
+    if (nav.backCount < 2) {
+      nav.off++; dbg(best, nearestOther(p));
+      if (best.d <= 22) setCue('Rejoining the route…');           // on it, direction not yet clear: stay quiet
+      else offRoute(p, best, nearestOther(p), now, best.d > OFF_M);
+      return;
+    }
+  }
+  nav.backCount = 0;
   const far = best.d > OFF_M;
   const parallel = acc <= 25 && best.d > 15 && other && other.d + 8 < best.d;
   dbg(best, other);
@@ -436,10 +460,17 @@ function onFix(pos) {
     if (nav.off >= 3) offRoute(p, best, other, now, far);
     return;
   }
-  if (nav.off >= 3) { say('Back on route.', true); setCue('Back on route.'); event('back on route', `${Math.round(best.d)} m from route`, p); }
+  if (nav.off >= 3) {
+    const prog0 = nav.dir > 0 ? nav.along : nav.ralong;
+    const prog1 = nav.dir > 0 ? best.al : nav.pack.length_m - best.al;
+    const skipped = prog1 - prog0;
+    const msg = skipped > 250 ? `Back on route. You skipped about ${fmtDist(skipped)} of the route.` : 'Back on route.';
+    say(msg, true); setCue(msg); event('back on route', `${Math.round(best.d)} m from route; skipped ${Math.round(Math.max(0, skipped))} m`, p);
+    if (skipped > 0) { if (nav.dir > 0) { nav.along = best.al; nav.peak = Math.max(nav.peak, best.al); } else nav.ralong = prog1; }
+  }
   nav.off = 0; nav.offT = 0;
   nav.idx = best.i;
-  progressOnRoute(best.al, p);
+  progressOnRoute(best.al, p, best.fwd);
   nav.samples.push([now, nav.dir > 0 ? nav.along : nav.ralong]); while (nav.samples.length && now - nav.samples[0][0] > 6 * 60e3) nav.samples.shift();
   if (nav.doneFrom == null) nav.doneFrom = nav.along;
   drawDone();
@@ -447,12 +478,13 @@ function onFix(pos) {
   progress(now, p);
 }
 // where you are along the route, and which way you are walking it
-function progressOnRoute(al, p) {
+function progressOnRoute(al, p, fwd) {
   const L = nav.pack.length_m, rc = nav.pack.rcues;
   nav.pos = al;
   if (nav.dir > 0) {
     if (al < nav.along - 60) {                 // walked back along the route
-      if (rc && rc.length && nav.peak - al > 120) { startReturn(al, p); return; }
+      // turning back: only when you walk the route backwards (your direction opposite to the route's)
+      if (rc && rc.length && nav.peak - al > 120 && fwd !== null && fwd > 120) { startReturn(al, p); return; }
       nav.along = al;
       nav.pack.cues.forEach((c) => { if (c.at > nav.along - 10) delete nav.cueState[c.n]; });
       nav.samples = [];
@@ -463,7 +495,7 @@ function progressOnRoute(al, p) {
   } else {
     const r = L - al;
     if (r < nav.ralong - 60) {                 // turned around again: continue the planned route
-      if (r < nav.ralong - 120) { resumeForward(al, p); return; }
+      if (r < nav.ralong - 120 && fwd !== null && fwd < 60) { resumeForward(al, p); return; }
     } else nav.ralong = Math.max(nav.ralong, r);
   }
 }
@@ -492,6 +524,15 @@ function drawDone() {
   const [i0, p0] = at(nav.doneFrom), [i1, p1] = at(nav.along);
   pts.push(p0); for (let i = i0 + 1; i <= i1; i++) pts.push(r[i]); pts.push(p1);
   nav.doneLine.setLatLngs(pts);
+}
+// the way you are walking: from where you were at least 25 m ago
+function heading(p) {
+  const h = nav.hist;
+  for (let k = h.length - 2; k >= 0; k--) {
+    const dd = dist(h[k][1], p);
+    if (dd >= 25) return dd < 120 ? bearing(h[k][1], p) : null;
+  }
+  return null;
 }
 function dbg(best, other, note) {
   if ($('nv-dbg').hidden) return;
