@@ -1,13 +1,22 @@
 /* Trip-nav: junction-by-junction trail navigation (offline, voice).
    Route files come from the planner: tools/navpack.py -> <plan>-<route>.tnav.json */
 'use strict';
-const VERSION = 'v0.2.3';
-const HEADS_UP_M = 70;     // heads-up distance before a junction
-const AT_M = 18;           // speak the cue this close to the junction
+const VERSION = 'v0.3.0';
+const WALK_HEADS_UP_M = 70;     // heads-up distance before a junction
+const WALK_AT_M = 18;           // speak the cue this close to the junction
 const CONFIRM_M = 35;      // confirm after passing the junction
 const OFF_M = 35;          // off route beyond this
 const BAD_ACC_M = 45;      // ignore GPS fixes worse than this
 const DEFAULT_KMH = 3.6;
+// a trip can start at the park entrance: drive in, pull off, walk, drive out, one line on one map.
+// pack.legs = [{mode: 'drive' | 'walk', from, to}] in metres along the route; without legs all of it is walked
+const DRIVE_KMH = 25, DRIVE_HEADS_UP_M = 250, DRIVE_AT_M = 50;
+const legsOf = (p) => p.legs || [{ mode: 'walk', from: 0, to: p.length_m }];
+function modeAt(p, m) { const g = legsOf(p).find((x) => m < x.to) || legsOf(p)[legsOf(p).length - 1]; return g.mode; }
+function hoursFor(p, from, walkKmh) {       // time for the rest of the trip, driving and walking apart
+  return legsOf(p).reduce((h, g) => h + Math.max(0, g.to - Math.max(g.from, from)) / 1000 / (g.mode === 'drive' ? DRIVE_KMH : walkKmh), 0);
+}
+function legText(p) { return p.legs ? p.legs.map((g) => `${g.mode} ${fmtDist(g.to - g.from)}`).join(', ') : fmtDist(p.length_m); }
 
 const $ = (id) => document.getElementById(id);
 const store = {
@@ -95,7 +104,7 @@ function renderHome() {
   ids.forEach((id) => {
     const p = loadRoute(id); if (!p) return;
     const li = document.createElement('li');
-    li.innerHTML = `<b>${p.name}</b><span class="small muted">${p.plan} · ${fmtDist(p.length_m)} · ${p.cues.length} junctions · from ${p.lot ? p.lot.name : 'start'}</span>`;
+    li.innerHTML = `<b>${p.name}</b><span class="small muted">${p.plan} · ${legText(p)} · ${p.cues.length} junctions · from ${p.lot ? p.lot.name : 'start'}</span>`;
     li.addEventListener('click', () => openPreview(id));
     ul.appendChild(li);
   });
@@ -132,6 +141,10 @@ function drawMap(el, pack, opts) {
     : { color: '#8a6d4b', weight: 2.5, dashArray: '5 4', opacity: 0.9 }).addTo(map));
   pack.lines.forEach((ln) => { if (ln.road) L.polyline(ln.g, { color: '#c9c2b2', weight: 1, opacity: 1 }).addTo(map); });
   const rt = L.polyline(pack.route, { color: '#2e7d4f', weight: 5, opacity: 0.9 }).addTo(map);
+  if (pack.legs) {                                        // the part you drive, in another colour
+    const cum = [0]; for (let i = 1; i < pack.route.length; i++) cum.push(cum[i - 1] + dist(pack.route[i - 1], pack.route[i]));
+    pack.legs.filter((g) => g.mode === 'drive').forEach((g) => L.polyline(pack.route.filter((q, i) => cum[i] >= g.from - 1 && cum[i] <= g.to + 1), { color: '#c4552d', weight: 5, opacity: 0.9 }).addTo(map));
+  }
   if (opts && opts.cues) pack.cues.forEach((c) => L.marker(c.ll, { icon: L.divIcon({ className: '', html: `<div class="cue-pin">${c.n}</div>`, iconSize: [26, 26] }) })
     .on('click', () => openJunction(pack, c)).addTo(map));
   if (pack.lot) L.circleMarker(pack.lot.ll, { radius: 7, color: '#1f3b2d', fillColor: '#ffd34d', fillOpacity: 1 }).addTo(map).bindTooltip('P');
@@ -145,11 +158,11 @@ function openPreview(id) {
   const p = loadRoute(id); if (!p) return;
   current = p;
   $('pv-name').textContent = p.name;
-  $('pv-sum').innerHTML = `<b>${fmtDist(p.length_m)}</b> from ${p.lot ? p.lot.name : 'start'} · ${p.cues.length} junction cues · plan ${p.plan}`;
+  $('pv-sum').innerHTML = `<b>${legText(p)}</b> from ${p.lot ? p.lot.name : 'start'} · ${p.cues.length} junction cues · plan ${p.plan}`;
   const ss = sunset(p.route[0][0], p.route[0][1], new Date());
-  const hrs = p.length_m / 1000 / DEFAULT_KMH;
+  const hrs = hoursFor(p, 0, DEFAULT_KMH);
   const latest = ss ? new Date(ss - (hrs * 3600e3) - 30 * 60e3) : null;
-  $('pv-day').textContent = ss ? `Sunset today ${fmtTime(ss)}. At ${DEFAULT_KMH} km/h the walk takes about ${Math.round(hrs * 60)} min: start by ${fmtTime(latest)} to finish 30 min before sunset.` : '';
+  $('pv-day').textContent = ss ? `Sunset today ${fmtTime(ss)}. At ${DEFAULT_KMH} km/h on foot the ${p.legs ? 'trip' : 'walk'} takes about ${Math.round(hrs * 60)} min: start by ${fmtTime(latest)} to finish 30 min before sunset.` : '';
   $('pv-n').textContent = p.cues.length;
   $('pv-cues').innerHTML = p.cues.map((c) => `<li>${c.text} <span class="muted">(${fmtDist(c.at)})</span></li>`).join('');
   show('preview');
@@ -289,7 +302,7 @@ function openNav(pack) {
   nav = { pack, cum, idx: 0, along: 0, pos: 0, peak: 0, dir: 1, ralong: 0, rcueState: {}, cueState: {}, off: 0, lastOffSay: 0, started: false, follow: true,
           log: [], ev: [], logKey: 'tn.log.' + Date.now(), samples: [], warnedDark: false, lastFixAny: 0 };
   nav.net = buildNet(pack, cum);
-  setCue('Press Start at the lot. Keep the screen on; put the phone in a pocket with the lock on.');
+  setCue((pack.legs ? 'Press Start at the park entrance.' : 'Press Start at the lot.') + ' Keep the screen on; put the phone in a pocket with the lock on.');
   clearJunction();
   $('nv-prog').textContent = `${fmtDist(pack.length_m)} · ${pack.cues.length} junctions`;
   $('nv-day').textContent = ''; $('nv-dbg').textContent = '';
@@ -412,7 +425,8 @@ function onFix(pos) {
   const r = nav.pack.route, wide = nav.off >= 3;
   const lo = wide ? 0 : Math.max(0, nav.idx - 40), hi = wide ? r.length - 1 : Math.min(r.length - 1, nav.idx + 60);
   const since = wide && nav.offT ? now - nav.offT : now - (nav.lastFixT || now);
-  const walked = Math.max(0, since / 1000 * 2.0);       // at most ~2 m/s
+  const driving = modeAt(nav.pack, nav.dir > 0 ? nav.along : nav.ralong) === 'drive';
+  const walked = Math.max(0, since / 1000 * (driving ? 14 : 2.0));       // at most ~2 m/s on foot, 14 m/s in the car
   let best = null;
   for (let i = lo; i < hi; i++) {
     const [t, d] = project(p, r[i], r[i + 1]);
@@ -504,7 +518,7 @@ function startReturn(al, p) {
   nav.dir = -1; nav.ralong = L - al; nav.rcueState = {};
   nav.pack.rcues.forEach((c) => { if (c.at < nav.ralong + 5) nav.rcueState[c.n] = { done: true }; });
   nav.samples = []; clearJunction();
-  const msg = 'You are walking back the way you came. I will guide you back to the start. Turn around again to continue the planned route.';
+  const msg = 'You are going back the way you came. I will guide you back to the start. Turn around again to continue the planned route.';
   say(msg, true); setCue(msg); event('return mode', `turned back at ${Math.round(nav.peak)} m`, p);
 }
 function resumeForward(al, p) {
@@ -530,7 +544,7 @@ function heading(p) {
   const h = nav.hist;
   for (let k = h.length - 2; k >= 0; k--) {
     const dd = dist(h[k][1], p);
-    if (dd >= 25) return dd < 120 ? bearing(h[k][1], p) : null;
+    if (dd >= 25) return dd < (nav.pack.legs ? 250 : 120) ? bearing(h[k][1], p) : null;
   }
   return null;
 }
@@ -560,7 +574,7 @@ function cues(now) {
   const cs = back ? nav.pack.rcues : nav.pack.cues, CS = back ? nav.rcueState : nav.cueState;
   const prog = back ? nav.ralong : nav.along;
   if (prog > nav.pack.length_m - 25 && !nav.finished) {
-    nav.finished = true; say(back ? 'You are back at the start. Walk finished.' : 'You are back at the lot. Walk finished.', true); event('finished');
+    nav.finished = true; say(nav.pack.legs ? 'You are back at the park entrance. Trip finished.' : back ? 'You are back at the start. Walk finished.' : 'You are back at the lot. Walk finished.', true); event('finished');
     setCue('Finished.'); clearJunction(); $('nv-next').textContent = ''; saveLog(); return;
   }
   if (nav.finished) return;
@@ -574,6 +588,7 @@ function cues(now) {
   if (!next) return;
   const st = CS[next.n] || (CS[next.n] = {});
   const d = next.at - prog;
+  const HEADS_UP_M = next.mode === 'drive' ? DRIVE_HEADS_UP_M : WALK_HEADS_UP_M, AT_M = next.mode === 'drive' ? DRIVE_AT_M : WALK_AT_M;
   const after = cs.find((c) => c.at > next.at);
   $('nv-next').textContent = `${back ? 'Return: j' : 'J'}unction ${next.n}/${cs.length} in ${fmtDist(Math.max(0, d))}`;
   // the drawing stays until 80 m past a junction, or until the next one is near
@@ -592,8 +607,8 @@ function cues(now) {
     st.done = true;
     if (d < -150) { event('junction skipped', `${next.n} (GPS gap)`); return; }
     const nx = after && after.at - prog > 25 ? ` Next junction in ${fmtDist(after.at - prog)}.` : '';
-    say(`Good. ${next.to ? 'On ' + next.to + '.' : ''}${nx}`);
-    setCue(after ? `On ${next.to}. Next: ${after.text}` : `On ${next.to}.`);
+    say(`Good. ${next.to && next.to !== 'foot' ? 'On ' + next.to + '.' : ''}${nx}`);
+    setCue((next.to === 'foot' ? 'Walking.' : `On ${next.to}.`) + (after ? ` Next: ${after.text}` : ''));
   }
   if (now - lastSpoken > 5 * 60e3 && d > HEADS_UP_M) say(`Still on route. Next junction in ${fmtDist(d)}.`);
 }
@@ -603,12 +618,12 @@ function progress(now, p) {
   let kmh = DEFAULT_KMH;
   if (nav.samples.length > 3) {
     const [t0, a0] = nav.samples[0], [t1, a1] = nav.samples[nav.samples.length - 1];
-    if (t1 - t0 > 90e3 && a1 > a0) kmh = Math.max(1.5, Math.min(6, (a1 - a0) / 1000 / ((t1 - t0) / 3600e3)));
+    if (modeAt(nav.pack, done) === 'walk' && modeAt(nav.pack, a0) === 'walk' && t1 - t0 > 90e3 && a1 > a0) kmh = Math.max(1.5, Math.min(6, (a1 - a0) / 1000 / ((t1 - t0) / 3600e3)));
   }
-  const eta = new Date(now + left / 1000 / kmh * 3600e3);
+  const eta = new Date(now + hoursFor(nav.pack, done, kmh) * 3600e3), pace = modeAt(nav.pack, done) === 'drive' ? 'driving' : kmh.toFixed(1) + ' km/h';
   const ss = sunset(p[0], p[1], new Date());
-  $('nv-prog').textContent = `${nav.dir > 0 ? '' : '↩ '}${fmtDist(left)} to the start · ${kmh.toFixed(1)} km/h`.replace(/^(?!↩)/, '');
-  if (nav.dir > 0) $('nv-prog').textContent = `${fmtDist(nav.along)} · ${fmtDist(left)} left · ${kmh.toFixed(1)} km/h`;
+  $('nv-prog').textContent = `${nav.dir > 0 ? '' : '↩ '}${fmtDist(left)} to the start · ${pace}`.replace(/^(?!↩)/, '');
+  if (nav.dir > 0) $('nv-prog').textContent = `${fmtDist(nav.along)} · ${fmtDist(left)} left · ${pace}`;
   if (ss) {
     const margin = (ss - eta) / 60e3;
     $('nv-day').innerHTML = `back ${fmtTime(eta).replace(/ ?[AP]M/i,'')} · sun ${fmtTime(ss).replace(/ ?[AP]M/i,'')}`;
