@@ -23,6 +23,7 @@ Send that file to the phone (AirDrop, email, iCloud Drive) and save it to Files.
 3. At the lot, or at the park entrance, press **Start** (this also allows speech). Keep the app in front; press **Pocket lock**, phone in pocket.
 4. At every junction, including "go straight" ones: a heads-up about 70 m before (250 m while driving), the instruction at the junction with a drawing (blue = the way you came, green = the way to go), and a "Good, on …" after.
 5. Off route (more than 35 m away): spoken distance and direction back to the route, repeated every 30 s.
+   If you explore and come back to the route, guidance continues in the direction you go. Tap the junction drawing to fold it away.
 6. Daylight: a warning when the estimated finish is less than 20 minutes before sunset.
 7. The walk is recorded; **Share GPX** on the home screen.
 

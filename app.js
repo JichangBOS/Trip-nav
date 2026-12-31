@@ -1,7 +1,7 @@
 /* Trip-nav: junction-by-junction trail navigation (offline, voice).
    Route files come from the planner: tools/navpack.py -> <plan>-<route>.tnav.json */
 'use strict';
-const VERSION = 'v0.3.0';
+const VERSION = 'v0.3.1';
 const WALK_HEADS_UP_M = 70;     // heads-up distance before a junction
 const WALK_AT_M = 18;           // speak the cue this close to the junction
 const CONFIRM_M = 35;      // confirm after passing the junction
@@ -294,11 +294,21 @@ function event(type, text, p) {
   if (nav.started) store.set(nav.logKey + '.ev', nav.ev);
 }
 
+// where the car stays: how far on foot to the trail and how long the walk is, so that you can decide (James, 2026-12-31)
+function cueText(pack, c) {
+  const legs = pack.legs, i = legs ? legs.findIndex((g) => g.mode === 'walk' && Math.abs(g.from - c.at) < 30) : -1;
+  if (i < 0 || c.rev) return c.text;
+  const nx = pack.cues.find((x) => x.at > c.at + 5 && x.at < legs[i].to), g = legs[i];
+  if (!nx) return c.text;
+  return `${c.text} ${/leaving the road/.test(nx.text) ? 'The trail starts' : 'The first junction is'} ${fmtDist(nx.at - c.at)} ahead; the whole walk is ${fmtDist(g.to - g.from)}.`;
+}
+
 /* ---------- navigation ---------- */
 let nav = null, wakeLock = null, nvMap = null, meMarker = null, watchId = null, ticker = null;
 function openNav(pack) {
   const cum = [0];
   for (let i = 1; i < pack.route.length; i++) cum.push(cum[i - 1] + dist(pack.route[i - 1], pack.route[i]));
+  if (!pack.told) { pack.cues.forEach((c) => { c.text = cueText(pack, c); }); pack.told = true; }
   nav = { pack, cum, idx: 0, along: 0, pos: 0, peak: 0, dir: 1, ralong: 0, rcueState: {}, cueState: {}, off: 0, lastOffSay: 0, started: false, follow: true,
           log: [], ev: [], logKey: 'tn.log.' + Date.now(), samples: [], warnedDark: false, lastFixAny: 0 };
   nav.net = buildNet(pack, cum);
@@ -316,7 +326,7 @@ function openNav(pack) {
 }
 function setCue(html, cls) { $('nv-cue').innerHTML = html; $('nv-card').classList.toggle('alert', cls === 'bad'); }
 function showJunction(cue) {
-  nav.viewCue = cue;
+  nav.viewCue = cue; $('nv-card').classList.remove('small-jn');
   $('nv-card').classList.add('jn');
   renderJunction();
   $('lock-cue').textContent = cue.text;
@@ -339,6 +349,8 @@ function centreOn(p) {
   const pt = nvMap.project(p, z).subtract([0, (top - bottom) / 2]);
   nvMap.setView(nvMap.unproject(pt, z), z, { animate: false });
 }
+// a tap on the drawing folds it to a strip, so that the whole map is free; another tap opens it
+$('nv-view').addEventListener('click', () => $('nv-card').classList.toggle('small-jn'));
 $('nv-follow').addEventListener('click', () => { if (!nav) return; nav.follow = true; $('nv-follow').classList.remove('on'); if (nav.lastP) centreOn(nav.lastP); });
 $('nv-fit').addEventListener('click', () => {
   if (!nav || !nvMap) return; nav.follow = false; $('nv-follow').classList.add('on');
@@ -457,6 +469,16 @@ function onFix(pos) {
     // ...and your direction must be measured along the route (not still the way you came in from the side)
     const onIt = best.d <= 22 && best.diff !== null && best.diff < 50;
     nav.backCount = onIt ? (nav.backCount || 0) + 1 : 0;
+    // clearly on the route but going the other way (an explorer comes back to the pull-off and now walks the plan)
+    const against = best.d <= 22 && best.diff !== null && best.diff > 130;
+    nav.againstCount = against ? (nav.againstCount || 0) + 1 : 0;
+    if (nav.againstCount >= 3 && nav.pack.rcues && nav.pack.rcues.length) {
+      nav.off = 0; nav.offT = 0; nav.againstCount = 0; nav.idx = best.i; nav.pos = best.al;
+      event('back on route', `${Math.round(best.d)} m from route, the other way`, p);
+      if (nav.dir < 0) resumeForward(best.al, p); else startReturn(best.al, p);
+      cues(now); progress(now, p);
+      return;
+    }
     if (nav.backCount < 2) {
       nav.off++; dbg(best, nearestOther(p));
       if (best.d <= 22) setCue('Rejoining the route…');           // on it, direction not yet clear: stay quiet
@@ -564,6 +586,7 @@ function offRoute(p, best, other, now, far) {
   } else {
     txt = `Off route. The route is ${fmtDist(best.d)} to the ${dirWord(bearing(p, nav.pack.route[best.i]))}.`;
   }
+  if (nav.viewCue && dist(p, nav.viewCue.ll) > 80) clearJunction();
   setCue(txt, 'bad');
   $('lock-cue').textContent = txt;
   if (now - nav.lastOffSay > 60000 || nav.off === 3) { say(txt, true); nav.lastOffSay = now; event('said', txt, p); }
