@@ -103,3 +103,7 @@ summary { font-weight: 600; }
 .legend .k-road { height: 4px; background: #fff; border: 1px solid #c9c2b2; }
 .legend .k-walk { border-top: 5px solid #2e7d4f; }
 .legend .k-drive { border-top: 5px solid #c4552d; }
+
+#pv-notice { border-left: 5px solid #8a8f88; padding: 6px 10px; margin: 0 0 10px; background: rgba(0,0,0,.04); font-size: 15px; }
+#pv-notice.bad-day { border-color: #c0392b; background: rgba(192,57,43,.09); }
+#pv-notice small { opacity: .7; }

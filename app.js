@@ -1,7 +1,7 @@
 /* Trip-nav: junction-by-junction trail navigation (offline, voice).
    Route files come from the planner: tools/navpack.py -> <plan>-<route>.tnav.json */
 'use strict';
-const VERSION = 'v0.3.2';
+const VERSION = 'v0.3.3';
 const WALK_HEADS_UP_M = 70;     // heads-up distance before a junction
 const WALK_AT_M = 18;           // speak the cue this close to the junction
 const CONFIRM_M = 35;      // confirm after passing the junction
@@ -199,8 +199,18 @@ function openPreview(id) {
   const p = loadRoute(id); if (!p) return;
   current = p;
   $('pv-name').textContent = p.name;
-  $('pv-sum').innerHTML = `<b>${legText(p)}</b> from ${p.lot ? p.lot.name : 'start'} · ${p.cues.length} junction cues · plan ${p.plan}<br>${underText(p)}
+  $('pv-sum').innerHTML = `<b>${legText(p)}</b> from ${p.lot ? p.lot.name : 'start'} · ${p.cues.length} junction cues<br>${underText(p)}
     <div class="legend"><span><i class="k-path"></i>footpath</span><span><i class="k-fire"></i>fire road</span><span><i class="k-road"></i>road</span><span><i class="k-walk"></i>your walk</span>${p.legs ? '<span><i class="k-drive"></i>drive</span>' : ''}</div>`;
+  // conditions (floods): once, here before the start, never during the walk
+  const nt = p.notice, el = $('pv-notice'); el.hidden = !nt;
+  if (nt) {
+    const day = (d) => new Date(d.slice(0, 10) + 'T12:00').toLocaleDateString([], { month: 'short', day: 'numeric' });
+    el.className = nt.level === 'stated' || nt.level === 'possible' ? 'bad-day' : '';
+    const ask = (/(Check the park's page|Call before you go)\.$/.exec(nt.say) || [''])[0], link = /^https:/.test(nt.url || '') && ask;   // the last sentence is the link
+    el.textContent = (link ? nt.say.slice(0, -ask.length) : nt.say + ' ');
+    if (link) { const a = document.createElement('a'); a.href = nt.url; a.target = '_blank'; a.rel = 'noopener'; a.textContent = ask; el.append(a, ' '); }
+    const s = document.createElement('small'); s.textContent = `For ${day(nt.date)}, checked ${day(nt.checked)}.`; el.append(s);
+  }
   const ss = sunset(p.route[0][0], p.route[0][1], new Date());
   const hrs = hoursFor(p, 0, DEFAULT_KMH);
   const latest = ss ? new Date(ss - (hrs * 3600e3) - 30 * 60e3) : null;
