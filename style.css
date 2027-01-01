@@ -93,3 +93,13 @@ summary { font-weight: 600; }
 #jm-view svg { height: 36vh; width: auto; background: #0b1712; border-radius: 12px; }
 #jm-note { width: 100%; margin-top: 10px; border-radius: 10px; border: 0; padding: 10px; font-size: 16px; }
 #jm-note[hidden], #jm-save[hidden] { display: none; }
+
+/* what kind of way it is: a fire road is a double line, as on paper maps */
+.legend { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 13px; margin-top: 6px; }
+.legend span { display: inline-flex; align-items: center; gap: 6px; }
+.legend i { display: inline-block; width: 26px; height: 0; }
+.legend .k-path { border-top: 2.5px dashed #8a6d4b; }
+.legend .k-fire { border-top: 6px double #8a6d4b; }
+.legend .k-road { height: 4px; background: #fff; border: 1px solid #c9c2b2; }
+.legend .k-walk { border-top: 5px solid #2e7d4f; }
+.legend .k-drive { border-top: 5px solid #c4552d; }

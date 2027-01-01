@@ -1,7 +1,7 @@
 /* Trip-nav: junction-by-junction trail navigation (offline, voice).
    Route files come from the planner: tools/navpack.py -> <plan>-<route>.tnav.json */
 'use strict';
-const VERSION = 'v0.3.1';
+const VERSION = 'v0.3.2';
 const WALK_HEADS_UP_M = 70;     // heads-up distance before a junction
 const WALK_AT_M = 18;           // speak the cue this close to the junction
 const CONFIRM_M = 35;      // confirm after passing the junction
@@ -132,19 +132,60 @@ $('file').addEventListener('change', async (e) => {
 });
 
 /* ---------- map ---------- */
+const isFire = (ln) => ln.hw === 'track';
+// what is under your feet along the walked part: the nearest mapped way at every ~15 m
+function underfoot(pack) {
+  if (pack._under) return pack._under;
+  const r = pack.route, k = Math.cos(r[0][0] * Math.PI / 180) * 111320, out = [], cell = 0.0006, grid = new Map();
+  pack.lines.forEach((ln) => { for (let i = 1; i < ln.g.length; i++) {
+    const a = ln.g[i - 1], b = ln.g[i], n = Math.max(1, Math.ceil(Math.max(Math.abs(a[0] - b[0]), Math.abs(a[1] - b[1])) / cell));
+    const seen = new Set();
+    for (let j = 0; j <= n; j++) { const key = Math.floor((a[0] + (b[0] - a[0]) * j / n) / cell) + '_' + Math.floor((a[1] + (b[1] - a[1]) * j / n) / cell);
+      if (!seen.has(key)) { seen.add(key); if (!grid.has(key)) grid.set(key, []); grid.get(key).push([a, b, ln]); } }
+  } });
+  const d2 = (p, a, b) => { const ax = (a[1] - p[1]) * k, ay = (a[0] - p[0]) * 111320, bx = (b[1] - p[1]) * k, by = (b[0] - p[0]) * 111320, dx = bx - ax, dy = by - ay;
+    const t = dx || dy ? Math.max(0, Math.min(1, -(ax * dx + ay * dy) / (dx * dx + dy * dy))) : 0; return Math.hypot(ax + t * dx, ay + t * dy); };
+  let cum = 0;
+  for (let i = 1; i < r.length; i++) {
+    const len = dist(r[i - 1], r[i]), n = Math.max(1, Math.round(len / 15));
+    for (let j = 0; j < n; j++) {
+      const at = (f) => [r[i - 1][0] + (r[i][0] - r[i - 1][0]) * f, r[i - 1][1] + (r[i][1] - r[i - 1][1]) * f], m = at((j + 0.5) / n);
+      let best = null; const y = Math.floor(m[0] / cell), x = Math.floor(m[1] / cell);
+      for (let u = -1; u <= 1; u++) for (let v = -1; v <= 1; v++) (grid.get((y + u) + '_' + (x + v)) || []).forEach((s) => { const d = d2(m, s[0], s[1]); if (d < 15 && (!best || d < best.d)) best = { d, ln: s[2] }; });
+      const w = modeAt(pack, cum + len * (j + 0.5) / n) === 'drive' ? 'drive' : !best ? 'path' : best.ln.road ? 'road' : isFire(best.ln) ? 'fire' : 'path';
+      out.push({ a: at(j / n), b: at((j + 1) / n), m: len / n, w });
+    }
+    cum += len;
+  }
+  Object.defineProperty(pack, '_under', { value: out, enumerable: false });
+  return out;
+}
+function fireRuns(pack) {
+  const runs = []; let cur = null;
+  underfoot(pack).forEach((s) => { if (s.w !== 'fire') { cur = null; return; } if (!cur) runs.push(cur = [s.a]); cur.push(s.b); });
+  return runs;
+}
+function underText(pack) {
+  const t = { path: 0, fire: 0, road: 0 }; underfoot(pack).forEach((s) => { if (s.w in t) t[s.w] += s.m; });
+  const n = t.path + t.fire + t.road; if (!n) return '';
+  return 'On foot: ' + [['path', 'footpath'], ['fire', 'fire road'], ['road', 'road']].filter((x) => t[x[0]] >= 0.05 * n).map((x) => `${x[1]} ${Math.round(100 * t[x[0]] / n)}%`).join(', ');
+}
 function drawMap(el, pack, opts) {
   if (el._map) { el._map.remove(); }
   const map = L.map(el, { zoomControl: false, attributionControl: false });
   el._map = map;
   pack.lines.forEach((ln) => L.polyline(ln.g, ln.road
     ? { color: '#ffffff', weight: 6, opacity: 0.95 }
+    : isFire(ln) ? { color: '#8a6d4b', weight: 5, opacity: 0.9 }              // a fire road: a double line
     : { color: '#8a6d4b', weight: 2.5, dashArray: '5 4', opacity: 0.9 }).addTo(map));
+  pack.lines.forEach((ln) => { if (isFire(ln)) L.polyline(ln.g, { color: '#ede8da', weight: 2.4, opacity: 1 }).addTo(map); });
   pack.lines.forEach((ln) => { if (ln.road) L.polyline(ln.g, { color: '#c9c2b2', weight: 1, opacity: 1 }).addTo(map); });
   const rt = L.polyline(pack.route, { color: '#2e7d4f', weight: 5, opacity: 0.9 }).addTo(map);
   if (pack.legs) {                                        // the part you drive, in another colour
     const cum = [0]; for (let i = 1; i < pack.route.length; i++) cum.push(cum[i - 1] + dist(pack.route[i - 1], pack.route[i]));
     pack.legs.filter((g) => g.mode === 'drive').forEach((g) => L.polyline(pack.route.filter((q, i) => cum[i] >= g.from - 1 && cum[i] <= g.to + 1), { color: '#c4552d', weight: 5, opacity: 0.9 }).addTo(map));
   }
+  fireRuns(pack).forEach((g) => L.polyline(g, { color: '#ffffff', weight: 1.8, opacity: 0.95, interactive: false }).addTo(map));   // the route on a fire road
   if (opts && opts.cues) pack.cues.forEach((c) => L.marker(c.ll, { icon: L.divIcon({ className: '', html: `<div class="cue-pin">${c.n}</div>`, iconSize: [26, 26] }) })
     .on('click', () => openJunction(pack, c)).addTo(map));
   if (pack.lot) L.circleMarker(pack.lot.ll, { radius: 7, color: '#1f3b2d', fillColor: '#ffd34d', fillOpacity: 1 }).addTo(map).bindTooltip('P');
@@ -158,7 +199,8 @@ function openPreview(id) {
   const p = loadRoute(id); if (!p) return;
   current = p;
   $('pv-name').textContent = p.name;
-  $('pv-sum').innerHTML = `<b>${legText(p)}</b> from ${p.lot ? p.lot.name : 'start'} · ${p.cues.length} junction cues · plan ${p.plan}`;
+  $('pv-sum').innerHTML = `<b>${legText(p)}</b> from ${p.lot ? p.lot.name : 'start'} · ${p.cues.length} junction cues · plan ${p.plan}<br>${underText(p)}
+    <div class="legend"><span><i class="k-path"></i>footpath</span><span><i class="k-fire"></i>fire road</span><span><i class="k-road"></i>road</span><span><i class="k-walk"></i>your walk</span>${p.legs ? '<span><i class="k-drive"></i>drive</span>' : ''}</div>`;
   const ss = sunset(p.route[0][0], p.route[0][1], new Date());
   const hrs = hoursFor(p, 0, DEFAULT_KMH);
   const latest = ss ? new Date(ss - (hrs * 3600e3) - 30 * 60e3) : null;
@@ -190,7 +232,8 @@ function junctionSVG(pack, cue, me) {
   const pl = (g, st) => `<polyline points="${g.map((p) => tr(p).map((v) => v.toFixed(1)).join(',')).join(' ')}" ${st}/>`;
   let s = '';
   pack.lines.filter((ln) => near(ln.g)).forEach((ln) => {
-    s += pl(ln.g, `fill="none" stroke="${ln.road ? '#6d6d66' : '#5c5a4f'}" stroke-width="${ln.road ? 10 : 7}" stroke-linecap="round" stroke-linejoin="round"`);
+    s += pl(ln.g, `fill="none" stroke="${ln.road ? '#6d6d66' : '#5c5a4f'}" stroke-width="${ln.road ? 10 : isFire(ln) ? 10 : 6}" stroke-linecap="round" stroke-linejoin="round"`);
+    if (isFire(ln)) s += pl(ln.g, 'fill="none" stroke="#0b1712" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"');
   });
   const inPts = slice(pack, cue.i, -45 * sg);
   const outPts = cue.rev ? slice(pack, cue.i, -55).reverse() : slice(pack, cue.i, 55);
@@ -245,7 +288,7 @@ function buildNet(pack, cum) {
       if (pj !== null) {
         link(pj, j);
         const a = ln.g[k - 1], mid = [(a[0] + p[0]) / 2, (a[1] + p[1]) / 2];
-        if (dRoute(mid) > 12) offSegs.push({ a, b: p, ja: pj, jb: j, n: ln.n || (ln.road ? 'a road' : 'a path') });
+        if (dRoute(mid) > 12) offSegs.push({ a, b: p, ja: pj, jb: j, n: ln.n || (ln.road ? 'a road' : isFire(ln) ? 'a fire road' : 'a path') });
       }
       pj = j;
     });
@@ -300,7 +343,7 @@ function cueText(pack, c) {
   if (i < 0 || c.rev) return c.text;
   const nx = pack.cues.find((x) => x.at > c.at + 5 && x.at < legs[i].to), g = legs[i];
   if (!nx) return c.text;
-  return `${c.text} ${/leaving the road/.test(nx.text) ? 'The trail starts' : 'The first junction is'} ${fmtDist(nx.at - c.at)} ahead; the whole walk is ${fmtDist(g.to - g.from)}.`;
+  return `${c.text} ${/leaving the road|onto the (fire road|path)/.test(nx.text) ? 'The walk leaves the road' : 'The first junction is'} ${fmtDist(nx.at - c.at)} ahead; the whole walk is ${fmtDist(g.to - g.from)}.`;
 }
 
 /* ---------- navigation ---------- */
